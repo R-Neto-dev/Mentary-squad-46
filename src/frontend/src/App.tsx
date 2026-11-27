@@ -160,7 +160,7 @@ function App() {
     setExtractionComplete(false)
     if (!file) return
 
-    if (!/\.(pdf|jpg|jpeg|png|webp|bmp|txt|csv|xls|xlsx|json)$/i.test(file.name)) {
+    if (!/\.(pdf|jpg|jpeg|png|webp|bmp|txt|csv|xls|xlsx|json|docx)$/i.test(file.name)) {
       setFileError('Formato não suportado. Escolha um dos tipos indicados.')
       return
     }
@@ -478,12 +478,12 @@ function App() {
                 </button>}
               </div>
               {selectedFile ? <span role="status">Arquivo anexado. Pronto para extrair.</span> : <button className="browse-file-button" type="button" onClick={() => fileInputRef.current?.click()}>ou clique aqui para procurar no computador</button>}
-              <small>PDF, imagens, TXT, CSV, XLS/XLSX ou JSON · até 10 MB</small>
+              <small>PDF, imagens, DOCX, TXT, CSV, XLS/XLSX ou JSON • até 10 MB</small>
               <input
                 id="material-upload"
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,.jpg,.jpeg,.png,.webp,.bmp,.txt,.csv,.xls,.xlsx,.json"
+                accept=".pdf,.jpg,.jpeg,.png,.webp,.bmp,.txt,.csv,.xls,.xlsx,.json,.docx"
                 disabled={extracting}
                 onChange={(event) => { handleFile(event.target.files?.[0]); event.target.value = '' }}
               />

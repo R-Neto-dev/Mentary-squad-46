@@ -2,6 +2,7 @@ import { parseQuestionText, readAnswer } from "./question-parser";
 import { createWorker } from "tesseract.js";
 import { PDFParse } from "pdf-parse";
 import * as XLSX from "xlsx";
+import * as mammoth from "mammoth";
 
 export type ExtractedQuestion = {
   statement: string;
@@ -64,12 +65,23 @@ export async function extractFile(
 
   if (["png", "jpg", "jpeg", "webp", "bmp"].includes(extension) ||
       file.mimetype.startsWith("image/")) {
-    // Imagens são processadas pelo Tesseract com o modelo de português.
+    // Imagens sao processadas pelo Tesseract com o modelo de português.
     const ocr = await recognizeImage(file.buffer);
     return {
       ...buildResult(file, "image", `[[PAGE:1]]\n${ocr.text}`),
       ocr: { engine: "tesseract", confidence: ocr.confidence },
     };
+  }
+  // Extrai o texto de documentos Word (.docx).
+  if (
+    extension === "docx" ||
+    file.mimetype === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+  ) {
+    const result = await mammoth.extractRawText({
+      buffer: file.buffer,
+    });
+
+    return buildResult(file, "docx", result.value);
   }
 
   if (["txt"].includes(extension) || file.mimetype === "text/plain") {

@@ -42,7 +42,7 @@ Na primeira vez demora alguns minutos. Quando aparecerem `API rodando na porta 3
 
 O endpoint `POST /extract` recebe um arquivo no campo multipart `file` e devolve
 uma prévia com o texto extraído e as questões separadas. São aceitos PDF,
-imagens (PNG, JPG, WEBP e BMP), TXT, CSV, XLSX, XLS e JSON, com limite de 10 MB.
+imagens (PNG, JPG, WEBP e BMP), DOCX, TXT, CSV, XLSX, XLS e JSON, com limite de 10 MB.
 
 Exemplo no PowerShell:
 
