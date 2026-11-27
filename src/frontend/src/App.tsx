@@ -10,6 +10,8 @@ type ExtractedQuestion = {
   statement: string
   alternatives: string[]
   answer: number | null
+  image?: string | undefined
+  page?: number
   warnings?: string[]
   type: 'MULTIPLA ESCOLHA' | 'DISCURSIVA'
 }
@@ -25,6 +27,7 @@ function App() {
     try { localStorage.setItem('mentary-theme', lightTheme ? 'light' : 'blue') } catch { /* O tema funciona mesmo sem armazenamento. */ }
   }, [lightTheme])
   const requestRef = useRef<AbortController | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const [ocrInfo, setOcrInfo] = useState('')
   const [savedQuestions, setSavedQuestions] = useState<ExtractedQuestion[]>(() => {
     try { const value: unknown = JSON.parse(localStorage.getItem('mentary-extractor-saved') ?? '[]')
@@ -38,8 +41,10 @@ function App() {
   const [extracting, setExtracting] = useState(false)
   const [questions, setQuestions] = useState<ExtractedQuestion[]>([])
   const [extractionMessage, setExtractionMessage] = useState('')
+  const [extractionCompleted, setExtractionCompleted] = useState(false)
   const [selectedQuestions, setSelectedQuestions] = useState<string[]>([])
   const [editingQuestions, setEditingQuestions] = useState<string[]>([])
+  const [alternativeDrafts, setAlternativeDrafts] = useState<Record<string, string>>({})
 
   const [deletedQuestion, setDeletedQuestion] = useState<{
     question: ExtractedQuestion; index: number; selected: boolean; saved: boolean
@@ -66,24 +71,27 @@ function App() {
 
   const handleFile = (file?: File) => {
     if (extracting || !file) return
-    setOcrInfo('')
-    setDeletedQuestion(null)
     setFileError('')
-    setQuestions([])
-    setSelectedQuestions([])
-    setEditingQuestions([])
-    setExtractionMessage('')
-    if (!file) return
     if (!/\.(pdf|jpg|jpeg|png|webp|bmp|txt|csv|xls|xlsx|json)$/i.test(file.name)) {
-      setSelectedFile(null); setFileError('Formato não suportado. Escolha um dos tipos indicados.'); return
+      setFileError('Formato não suportado. Escolha um dos tipos indicados.')
+      return
     }
     if (file.size > 10 * 1024 * 1024) {
-      setSelectedFile(null)
       setFileError('O arquivo ultrapassa o limite de 10 MB.')
       return
     }
+    setOcrInfo('')
+    setDeletedQuestion(null)
+    setQuestions([])
+    setSelectedQuestions([])
+    setEditingQuestions([])
+    setAlternativeDrafts({})
+    setExtractionMessage('')
+    setExtractionCompleted(false)
     setSelectedFile(file)
   }
+
+  const startNewExtraction = () => fileInputRef.current?.click()
 
   const extractQuestions = async () => {
     if (!selectedFile) return
@@ -93,14 +101,15 @@ function App() {
     const controller = new AbortController()
     requestRef.current = controller
     setFileError('')
+    setExtractionCompleted(false)
     try {
       const formData = new FormData()
       formData.append('file', selectedFile)
       const response = await fetch(`${apiUrl}/extract`, { method: 'POST', body: formData, signal: controller.signal })
       const data = await response.json() as {
         message?: string
-        questions?: Array<{ statement: string; options: string[]; answer?: number | null; warnings?: string[]; source?: { row?: number } }>
-        data?: { ocr?: { confidence: number }; format?: string; text?: string; questions?: Array<{ statement: string; options: string[]; answer?: number | null; warnings?: string[]; source?: { row?: number } }> }
+        questions?: Array<{ statement: string; options: string[]; answer?: number | null; image?: string; warnings?: string[]; source?: { row?: number; page?: number } }>
+        data?: { ocr?: { confidence: number }; format?: string; text?: string; questions?: Array<{ statement: string; options: string[]; answer?: number | null; image?: string; warnings?: string[]; source?: { row?: number; page?: number } }> }
       }
       if (!response.ok) throw new Error(data.message ?? 'Falha ao extrair o PDF.')
       const extractedQuestions = (data.data?.questions ?? data.questions ?? []).map((question, index): ExtractedQuestion => ({
@@ -109,11 +118,14 @@ function App() {
         statement: question.statement.replace(/_{3,}/g, '').trim(),
         alternatives: question.options,
         answer: typeof question.answer === 'number' && Number.isInteger(question.answer) && question.answer >= 0 && question.answer < question.options.length ? question.answer : null,
+        ...(typeof question.image === 'string' ? { image: question.image } : {}),
+        ...(typeof question.source?.page === 'number' ? { page: question.source.page } : {}),
         ...(question.warnings ? { warnings: question.warnings } : {}),
         type: question.options.length ? 'MULTIPLA ESCOLHA' : 'DISCURSIVA',
       }))
       setQuestions(extractedQuestions)
       setSelectedQuestions(extractedQuestions.map((question) => question.id))
+      setExtractionCompleted(true)
       setExtractionMessage(extractedQuestions.length ? `${extractedQuestions.length} questão(ões) extraída(s). Revise antes de salvar.` : 'Nenhuma questão numerada foi identificada. Confira se há enunciados e alternativas legíveis no arquivo.')
       if (data.data?.ocr) setOcrInfo(`Leitura por OCR · confiança média: ${Math.round(data.data.ocr.confidence)}%. Revise principalmente números, símbolos e gabaritos.`)
       else setOcrInfo('Leitura direta do texto. Gabaritos só são preenchidos quando identificados explicitamente no arquivo.')
@@ -138,6 +150,29 @@ function App() {
     )))
   }
 
+  const updateQuestionImage = (questionId: string, file?: File) => {
+    if (!file) return
+    if (!file.type.startsWith('image/')) {
+      setFileError('Selecione um arquivo de imagem.')
+      return
+    }
+    if (file.size > 1_500_000) {
+      setFileError('A imagem deve ter no máximo 1,5 MB.')
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') {
+        setFileError('Não foi possível ler a imagem selecionada.')
+        return
+      }
+      updateQuestion(questionId, { image: reader.result })
+      setFileError('')
+    }
+    reader.onerror = () => setFileError('Não foi possível ler a imagem selecionada.')
+    reader.readAsDataURL(file)
+  }
+
   const updateAlternative = (questionId: string, alternativeIndex: number, value: string) => {
     setQuestions((current) => current.map((question) => {
       if (question.id !== questionId) return question
@@ -148,11 +183,18 @@ function App() {
   }
 
   const addAlternative = (questionId: string) => {
+    const alternative = alternativeDrafts[questionId]?.trim() ?? ''
+    if (!alternative) {
+      setFileError('Digite uma alternativa antes de adicioná-la.')
+      return
+    }
     setQuestions((current) => current.map((question) => (
       question.id === questionId
-        ? { ...question, alternatives: [...question.alternatives, ''] }
+        ? { ...question, alternatives: [...question.alternatives, alternative] }
         : question
     )))
+    setAlternativeDrafts((current) => ({ ...current, [questionId]: '' }))
+    setFileError('')
   }
 
   const removeAlternative = (questionId: string, alternativeIndex: number) => {
@@ -188,6 +230,7 @@ function App() {
   ])
   const questionsWithoutAnswer = selectedForReview.filter(q =>
     q.type === 'MULTIPLA ESCOLHA' && (q.answer === null || !Number.isInteger(q.answer) || q.answer < 0 || q.answer >= q.alternatives.length))
+  const selectedReviewErrors = reviewErrors(selectedForReview)
   const saveSelectedQuestions = () => {
     if (!selectedForReview.length) { setFileError('Selecione pelo menos uma questão para salvar.'); return }
     const errors = [...reviewErrors(selectedForReview), ...questionsWithoutAnswer.map(q => `Questão ${q.number}: informe um gabarito válido antes de salvar.`)]
@@ -282,10 +325,15 @@ function App() {
               <small>PDF, imagens, TXT, CSV, XLS/XLSX ou JSON · até 10 MB</small>
               <input
                 id="material-upload"
+                ref={fileInputRef}
                 type="file"
                 accept=".pdf,.jpg,.jpeg,.png,.webp,.bmp,.txt,.csv,.xls,.xlsx,.json"
                 disabled={extracting}
-                onChange={(event) => handleFile(event.target.files?.[0])}
+                onChange={(event) => {
+                  const input = event.currentTarget
+                  handleFile(input.files?.[0])
+                  input.value = ''
+                }}
               />
             </label>
             {fileError && <p className="file-error" role="alert">{fileError}</p>}
@@ -295,7 +343,15 @@ function App() {
             {extracting && <div className="extraction-progress" role="status" aria-live="polite"><progress aria-label="Extração em andamento" /><span>Lendo o arquivo. O OCR pode levar alguns minutos.</span><button type="button" className="alternative-add" onClick={() => requestRef.current?.abort()}>Cancelar extração</button></div>}
             {ocrInfo && <p className="review-note">{ocrInfo}</p>}
             {savedQuestions.length > 0 && <div className="saved-lot"><span>{savedQuestions.length} questão(ões) guardada(s) neste navegador.</span><button type="button" className="alternative-add" disabled={extracting} onClick={restoreSaved}>Abrir lote salvo</button></div>}
-            {extractionMessage && <p className="extraction-message">{extractionMessage}</p>}
+            {extractionCompleted && (
+              <div className="extraction-complete" role="status">
+                <span aria-hidden="true">✓</span>
+                <div>
+                  <strong>Extração concluída</strong>
+                  {extractionMessage && <p>{extractionMessage}</p>}
+                </div>
+              </div>
+            )}
             {deletedQuestion && (
               <div className="delete-notice" role="status">
                 <span>Questão {deletedQuestion.question.number} excluída.</span>
@@ -309,10 +365,11 @@ function App() {
                     <h2>Questões extraídas</h2>
                     <p>Selecione as questões que deseja salvar.</p>
                   </div>
-                  <button className="primary-button save-button" type="button" onClick={saveSelectedQuestions} disabled={!selectedQuestions.length || questionsWithoutAnswer.length > 0} aria-describedby={questionsWithoutAnswer.length ? "answer-required" : undefined}>
+                  <button className="primary-button save-button" type="button" onClick={saveSelectedQuestions} disabled={!selectedQuestions.length || selectedReviewErrors.length > 0 || questionsWithoutAnswer.length > 0} aria-describedby={questionsWithoutAnswer.length ? "answer-required" : undefined}>
                     Salvar selecionadas ({selectedQuestions.length})
                   </button>
                 </div>
+                {selectedReviewErrors.length > 0 && <p className="question-warning" role="status">{selectedReviewErrors.join(' ')}</p>}
                 {questionsWithoutAnswer.length > 0 && <p id="answer-required" className="question-warning" role="status">
                   Salvamento bloqueado: informe o gabarito da(s) questão(ões) {questionsWithoutAnswer.map(q => q.number).join(', ')}. Clique no lápis para editar ou desmarque as que não deseja salvar.
                 </p>}
@@ -360,6 +417,42 @@ function App() {
                           onChange={(event) => updateQuestion(question.id, { statement: event.target.value })}
                           rows={3}
                         />
+                        <div className="question-image-editor">
+                          <span className="field-label">Imagem de apoio</span>
+                          <div className="question-image-actions">
+                            <label className="alternative-add image-upload-control" htmlFor={`image-${question.id}`}>
+                              {question.image ? 'Trocar imagem' : 'Adicionar imagem'}
+                              <input
+                                id={`image-${question.id}`}
+                                className="sr-only"
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp,image/gif"
+                                onChange={(event) => {
+                                  const input = event.currentTarget
+                                  const image = input.files?.[0]
+                                  input.value = ''
+                                  updateQuestionImage(question.id, image)
+                                }}
+                              />
+                            </label>
+                            {question.image && (
+                              <button
+                                type="button"
+                                className="alternative-add"
+                                onClick={() => updateQuestion(question.id, { image: undefined })}
+                              >
+                                Remover imagem enviada
+                              </button>
+                            )}
+                          </div>
+                          {question.image && (
+                            <img
+                              className="question-image-preview"
+                              src={question.image}
+                              alt={`Imagem de apoio da questão ${question.number}`}
+                            />
+                          )}
+                        </div>
                         <div className="answer-field">
                           <label className="field-label" htmlFor={`type-${question.id}`}>Tipo de questão</label>
                           <select id={`type-${question.id}`} value={question.type} onChange={event => updateQuestion(question.id, { type: event.target.value as ExtractedQuestion['type'], answer: null, warnings: [] })}>
@@ -381,7 +474,6 @@ function App() {
                           </select>
                           {question.alternatives.length === 0 && <small>Adicione alternativas para informar o gabarito.</small>}
                         </div>
-                        {question.alternatives.length === 0 && <button className="alternative-add" type="button" onClick={() => addAlternative(question.id)}>+ Adicionar alternativa</button>}
                         {question.alternatives.length > 0 && (
                           <fieldset className="alternatives-edit">
                             <legend>Alternativas</legend>
@@ -390,6 +482,7 @@ function App() {
                                 <span>{String.fromCharCode(65 + alternativeIndex)}</span>
                                 <input
                                   value={alternative}
+                                  aria-label={`Alternativa ${String.fromCharCode(65 + alternativeIndex)} da questão ${question.number}`}
                                   onChange={(event) => updateAlternative(question.id, alternativeIndex, event.target.value)}
                                 />
                                 <button
@@ -403,16 +496,39 @@ function App() {
                                 </button>
                               </label>
                             ))}
-                            <button className="alternative-add" type="button" onClick={() => addAlternative(question.id)}>
-                              + Adicionar alternativa
-                            </button>
                           </fieldset>
                         )}
+                        <div className="alternative-add-row">
+                          <input
+                            value={alternativeDrafts[question.id] ?? ''}
+                            aria-label={`Nova alternativa da questão ${question.number}`}
+                            placeholder="Digite o texto da nova alternativa"
+                            onChange={(event) => setAlternativeDrafts((current) => ({
+                              ...current,
+                              [question.id]: event.target.value,
+                            }))}
+                          />
+                          <button
+                            className="alternative-add"
+                            type="button"
+                            disabled={!(alternativeDrafts[question.id] ?? '').trim()}
+                            onClick={() => addAlternative(question.id)}
+                          >
+                            + Adicionar alternativa
+                          </button>
+                        </div>
                         </>}
                       </>
                     ) : (
                       <>
                         <p className="question-statement">{question.statement}</p>
+                        {question.image && (
+                          <img
+                            className="question-image-preview"
+                            src={question.image}
+                            alt={`Imagem de apoio da questão ${question.number}`}
+                          />
+                        )}
                         {question.type === 'MULTIPLA ESCOLHA' && question.alternatives.length > 0 && (
                           <ol className="alternatives" type="A">
                             {question.alternatives.map((alternative, index) => (
@@ -434,6 +550,13 @@ function App() {
             )}
             {savedQuestions.length > 0 && (
               <p className="saved-summary">Último lote salvo: {savedQuestions.length} questão(ões). Exporte um arquivo para guardar fora deste navegador.</p>
+            )}
+            {extractionCompleted && (
+              <div className="new-extraction-action">
+                <button className="primary-button" type="button" onClick={startNewExtraction}>
+                  Enviar novo arquivo
+                </button>
+              </div>
             )}
           </section>
         ) : (

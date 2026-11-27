@@ -23,48 +23,128 @@ export function parseQuestionText(text: string): ParsedQuestion[] {
   const answerKey = new Map<number, string | null>();
   const candidates = new Map<ParsedQuestion, string[]>();
   const letters = new Map<ParsedQuestion, string[]>();
+  const explicitlyNumbered = new WeakSet<ParsedQuestion>();
   let current: ParsedQuestion | undefined;
   let option: number | undefined;
   let page: number | undefined;
   let inKey = false;
+  let atPageStart = true;
   const addKey = (number: number, answer: string) => {
     answerKey.set(number, answerKey.has(number) && answerKey.get(number) !== answer ? null : answer);
+  };
+  const addOption = (question: ParsedQuestion, label: string, value: string) => {
+    question.options.push(value.trim());
+    letters.get(question)!.push(label.toUpperCase());
+  };
+  const startQuestion = (number: number, statement: string, isExplicit: boolean) => {
+    const inline = splitInlineOptions(statement);
+    current = {
+      statement: inline?.statement ?? statement.trim(),
+      options: [],
+      answer: null,
+      source: { page, row: number },
+    };
+    result.push(current);
+    candidates.set(current, []);
+    letters.set(current, []);
+    if (isExplicit) explicitlyNumbered.add(current);
+    option = undefined;
+    if (inline) {
+      inline.options.forEach(({ label, text: value }) => addOption(current!, label, value));
+      option = current.options.length - 1;
+    }
+    atPageStart = false;
   };
   for (const raw of text.split(/\r?\n/)) {
     let line = raw.trim();
     if (!line) continue;
     const pageMatch = line.match(/^\[\[PAGE:(\d+)\]\]$/);
-    if (pageMatch) { page = Number(pageMatch[1]); continue; }
+    if (pageMatch) {
+      page = Number(pageMatch[1]);
+      atPageStart = true;
+      continue;
+    }
     const heading = line.match(/^gabaritos?(?:\s+(?:oficial|das?\s+quest[oõ]es))?\s*[:\-]?\s*(.*)$/i);
     // "Gabarito: B" pertence é questão atual; "Gabarito: 1-A ..." inicia tabela.
-    const inline = line.match(/^(?:gabarito|resposta(?:\s+correta)?|alternativa\s+correta)\s*[:=\-]\s*(?:alternativa\s+)?\(?([A-Z])\)?[.)]?\s*$/i);
-    if (inline && current && !inKey) {
-      candidates.get(current)!.push(inline[1].toUpperCase()); option = undefined; continue;
+    const inlineAnswer = line.match(/^(?:gabarito|resposta(?:\s+correta)?|alternativa\s+correta)\s*[:=\-]\s*(?:alternativa\s+)?\(?([A-Z]|\d{1,2})\)?[.)]?\s*$/i);
+    if (inlineAnswer && current && !inKey) {
+      candidates.get(current)!.push(inlineAnswer[1].toUpperCase());
+      option = undefined;
+      continue;
     }
-    if (heading) { inKey = true; line = heading[1].trim(); if (!line) continue; }
+    const explicitStart = line.match(/^quest[aã]o\s*(\d{1,4})[.)\-:]?\s*(.*)$/i);
+    if (inKey && explicitStart) inKey = false;
+    if (heading && !explicitStart) {
+      inKey = true;
+      line = heading[1].trim();
+      if (!line) continue;
+    }
     if (inKey) {
-      // Aceita linhas "1-A 2-B", "1. A; 2. B" e "1 A".
-      const pairPattern = /(\d{1,4})\s*(?:[.\-:)=]\s*|\s+)([A-Z])\b/gi;
+      // Aceita linhas "1-A 2-B", "1. A" e "Q01: C Q02: B".
+      const pairPattern = /(?:\bQ(?:UEST[AÃ]O)?\s*)?(\d{1,4})\s*(?:[.\-:)=]\s*|\s+)([A-E]|\d{1,2})\b/gi;
       const pairs = [...line.matchAll(pairPattern)];
       const rest = line.replace(pairPattern, '').replace(/[\s;,|]+/g, '');
       if (pairs.length && !rest) for (const match of pairs) addKey(Number(match[1]), match[2].toUpperCase());
       continue;
     }
-    const start = line.match(/^(?:quest[aã]o\s*)?(\d{1,4})[.)\-:]\s*(.+)$/i);
-    if (start) {
-      current = {statement:start[2].trim(), options:[], answer:null, source:{page,row:Number(start[1])}};
-      result.push(current); candidates.set(current, []); letters.set(current, []); option = undefined; continue;
+    if (explicitStart) {
+      startQuestion(Number(explicitStart[1]), explicitStart[2], true);
+      continue;
     }
-    const alternative = line.match(/^(?:\(([A-Z])\)|([A-Z])\s*[.)\-:]|([-*])\s+)\s*(.+)$/i);
+    if (current && atPageStart && isSectionHeading(line)) continue;
+    if (/^texto para a quest[aã]o\s+\d+\s*:/i.test(line)) continue;
+
+    const numberedLine = line.match(/^(\d{1,4})[.)\-:]\s*(.+)$/i);
+    if (numberedLine) {
+      const number = Number(numberedLine[1]);
+      if (
+        current &&
+        explicitlyNumbered.has(current) &&
+        number <= 5 &&
+        number === current.options.length + 1
+      ) {
+        const activeQuestion = current;
+        const inlineOptions = splitInlineOptions(line);
+        if (inlineOptions && inlineOptions.options[0].label === String(number)) {
+          inlineOptions.options.forEach(({ label, text: value }) => addOption(activeQuestion, label, value));
+          option = activeQuestion.options.length - 1;
+        } else {
+          addOption(activeQuestion, String(number), numberedLine[2]);
+          option = activeQuestion.options.length - 1;
+        }
+        atPageStart = false;
+        continue;
+      }
+      startQuestion(number, numberedLine[2], false);
+      continue;
+    }
+
+    const inlineOptions = splitInlineOptions(line);
+    if (current && inlineOptions) {
+      if (inlineOptions.statement) {
+        if (option === undefined) current.statement += ` ${inlineOptions.statement}`;
+        else current.options[option] += ` ${inlineOptions.statement}`;
+      }
+      inlineOptions.options.forEach(({ label, text: value }) => addOption(current!, label, value));
+      option = current.options.length - 1;
+      atPageStart = false;
+      continue;
+    }
+
+    const alternative = line.match(/^(?:\(([A-E])\)|\[([A-E])\]|([A-E])\s*[.)\-:]|([-*])\s+)\s*(.+)$/i);
     if (current && alternative) {
-      current.options.push(alternative[4].trim());
-      letters.get(current)!.push((alternative[1] || alternative[2] || String.fromCharCode(65 + current.options.length - 1)).toUpperCase());
-      option = current.options.length - 1; continue;
+      const label = alternative[1] || alternative[2] || alternative[3] ||
+        String.fromCharCode(65 + current.options.length);
+      addOption(current, label, alternative[5]);
+      option = current.options.length - 1;
+      atPageStart = false;
+      continue;
     }
     if (current) {
       if (option === undefined) current.statement += ' ' + line;
       else current.options[option] += ' ' + line;
     }
+    atPageStart = false;
   }
   const numberCounts = new Map<number,number>();
   for (const q of result) numberCounts.set(q.source.row!, (numberCounts.get(q.source.row!) ?? 0) + 1);
@@ -93,4 +173,39 @@ export function parseQuestionText(text: string): ParsedQuestion[] {
     if (warnings.length) q.warnings = warnings;
   }
   return result;
+}
+
+function splitInlineOptions(
+  text: string,
+): { statement: string; options: Array<{ label: string; text: string }> } | undefined {
+  const marker = /(^|\s)(?:\(([A-E])\)|\[([A-E])\]|([A-E])\s*[.)\-:]|(\d{1,2})\s*[.)\-:])\s*/gi;
+  const matches = [...text.matchAll(marker)];
+  if (matches.length < 2) return undefined;
+  const labels = matches.map((match) => (match[2] || match[3] || match[4] || match[5]).toUpperCase());
+  const numeric = /^\d+$/.test(labels[0]);
+  if (
+    labels.some((label, index) =>
+      /^\d+$/.test(label) !== numeric ||
+      label !== (numeric ? String(index + 1) : String.fromCharCode(65 + index)),
+    )
+  ) {
+    return undefined;
+  }
+  const firstIndex = matches[0].index ?? 0;
+  const options = matches.map((match, index) => {
+    const start = (match.index ?? 0) + match[0].length;
+    const end = matches[index + 1]?.index ?? text.length;
+    return {
+      label: labels[index],
+      text: text.slice(start, end).trim(),
+    };
+  });
+  return { statement: text.slice(0, firstIndex).trim(), options };
+}
+
+function isSectionHeading(line: string): boolean {
+  const words = line.split(/\s+/);
+  if (words.length < 2 || words.length > 6 || /[.!?:;]$/.test(line)) return false;
+  const titleWords = words.filter((word) => /^[A-ZÁÉÍÓÚÂÊÔÃÕÇ]/.test(word));
+  return titleWords.length >= 2 && titleWords.length / words.length >= 0.5;
 }

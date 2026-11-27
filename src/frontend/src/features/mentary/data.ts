@@ -9,6 +9,7 @@ export type Question = {
   status: string;
   options: string[];
   answer: number;
+  image?: string;
   reason: string;
   source: string;
   updated: string;

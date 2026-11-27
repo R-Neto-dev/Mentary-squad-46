@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   Plus,
@@ -26,6 +26,13 @@ import {
 import { useMentary } from "./store";
 import { subjects, skills, type Question } from "./data";
 import { PageHeading, SearchField, SelectField, Badge, Modal, Empty, Progress } from "./ui";
+
+function hasValidAlternatives(options: unknown): options is string[] {
+  return Array.isArray(options) &&
+    options.length >= 2 &&
+    options.every((option) => typeof option === "string" && Boolean(option.trim()));
+}
+
 export function QuestionBank({ review = false }: { review?: boolean }) {
   const { state, update, log } = useMentary();
   const [search, setSearch] = useState("");
@@ -38,6 +45,8 @@ export function QuestionBank({ review = false }: { review?: boolean }) {
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<string | null>(null);
   const [editing, setEditing] = useState<Question | null>(null);
+  const [newAlternative, setNewAlternative] = useState("");
+  const imageInputRef = useRef<HTMLInputElement>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [decision, setDecision] = useState<{ id: string; status: string } | null>(null);
   const [justification, setJustification] = useState("");
@@ -73,7 +82,8 @@ export function QuestionBank({ review = false }: { review?: boolean }) {
     log(`Questão ${id}: ${value}${note ? " — " + note : ""}`);
     toast.success(`Questão ${value.toLowerCase()}`);
   };
-  const create = () =>
+  const create = () => {
+    setNewAlternative("");
     setEditing({
       id: `Q-${String(Math.max(0, ...state.questions.map((q) => Number(q.id.replace("Q-", "")))) + 1).padStart(4, "0")}`,
       text: "",
@@ -89,14 +99,19 @@ export function QuestionBank({ review = false }: { review?: boolean }) {
       updated: "12/10/2026",
       history: [],
     });
+  };
   const save = () => {
     if (!editing) return;
     if (
       editing.text.trim().length < 10 ||
-      editing.options.some((o) => !o.trim()) ||
+      !hasValidAlternatives(editing.options) ||
       !editing.reason.trim()
     ) {
       toast.error("Preencha o enunciado, todas as alternativas e a justificativa.");
+      return;
+    }
+    if (editing.image && !editing.image.startsWith("data:image/")) {
+      toast.error("A imagem da questão é inválida. Selecione outra imagem.");
       return;
     }
     const q = { ...editing, history: [...editing.history, `Salva por ${state.settings.name}`] };
@@ -393,8 +408,15 @@ export function QuestionBank({ review = false }: { review?: boolean }) {
               <Badge>{detail.difficulty}</Badge>
             </div>
             <h3 className="leading-7">{detail.text}</h3>
+            {detail.image && (
+              <img
+                src={detail.image}
+                alt="Imagem de apoio da questão"
+                className="my-5 max-h-96 rounded-lg border object-contain"
+              />
+            )}
             <div className="grid gap-2 my-5">
-              {detail.options.map((o, i) => (
+              {(Array.isArray(detail.options) ? detail.options : []).map((o, i) => (
                 <div
                   key={i}
                   className={`rounded-lg border p-3 text-xs flex gap-3 ${i === detail.answer ? "bg-success-soft text-success" : ""}`}
@@ -436,7 +458,16 @@ export function QuestionBank({ review = false }: { review?: boolean }) {
               <Button
                 variant="outline"
                 onClick={() => {
-                  setEditing({ ...detail });
+                  setNewAlternative("");
+                  setEditing({
+                    ...detail,
+                    options: (
+                      Array.isArray(detail.options) && detail.options.length
+                        ? detail.options
+                        : ["", "", "", ""]
+                    ).map((option) => (typeof option === "string" ? option : "")),
+                    image: typeof detail.image === "string" ? detail.image : undefined,
+                  });
                   setSelected(null);
                 }}
               >
@@ -481,6 +512,72 @@ export function QuestionBank({ review = false }: { review?: boolean }) {
                 onChange={(e) => setEditing({ ...editing, text: e.target.value })}
               />
             </label>
+            <div className="field">
+              <span>Imagem de apoio (opcional)</span>
+              <input
+                ref={imageInputRef}
+                className="sr-only"
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                aria-label="Imagem de apoio da questão"
+                onChange={(e) => {
+                  const input = e.currentTarget;
+                  const imageFile = e.target.files?.[0];
+                  input.value = "";
+                  if (!imageFile) return;
+                  if (!imageFile.type.startsWith("image/")) {
+                    toast.error("Selecione um arquivo de imagem.");
+                    e.target.value = "";
+                    return;
+                  }
+                  if (imageFile.size > 1_500_000) {
+                    toast.error("A imagem deve ter no máximo 1,5 MB.");
+                    e.target.value = "";
+                    return;
+                  }
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    const imageData = reader.result;
+                    if (typeof imageData === "string") {
+                      setEditing((current) =>
+                        current ? { ...current, image: imageData } : current,
+                      );
+                    } else {
+                      toast.error("Não foi possível ler a imagem selecionada.");
+                    }
+                  };
+                  reader.onerror = () => toast.error("Não foi possível ler a imagem selecionada.");
+                  reader.readAsDataURL(imageFile);
+                }}
+              />
+              <div className="action-row">
+                <Button
+                  variant="outline"
+                  type="button"
+                  onClick={() => imageInputRef.current?.click()}
+                >
+                  <Upload />
+                  {editing.image ? "Trocar imagem" : "Adicionar imagem"}
+                </Button>
+                {editing.image && (
+                  <Button
+                    variant="outline"
+                    type="button"
+                    onClick={() => setEditing({ ...editing, image: undefined })}
+                  >
+                    <X />
+                    Remover imagem
+                  </Button>
+                )}
+              </div>
+              {editing.image && (
+                <img
+                  src={editing.image}
+                  alt="Prévia da imagem da questão"
+                  className="max-h-64 rounded-lg border object-contain"
+                />
+              )}
+            </div>
             <div className="form-grid">
               <label className="field">
                 Disciplina
@@ -543,17 +640,72 @@ export function QuestionBank({ review = false }: { review?: boolean }) {
                     required
                     aria-label={`Alternativa ${String.fromCharCode(65 + i)}`}
                     className="control"
-                    value={o}
-                    onChange={(e) =>
+                    value={typeof o === "string" ? o : ""}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      e.currentTarget.setCustomValidity(
+                        value.trim() ? "" : "A alternativa não pode ficar vazia ou conter apenas espaços.",
+                      );
                       setEditing({
                         ...editing,
-                        options: editing.options.map((x, j) => (j === i ? e.target.value : x)),
-                      })
-                    }
+                        options: editing.options.map((x, j) => (j === i ? value : x)),
+                      });
+                    }}
                   />
                 </label>
+                {editing.options.length > 2 && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    type="button"
+                    aria-label={`Remover alternativa ${String.fromCharCode(65 + i)}`}
+                    onClick={() => {
+                      const options = editing.options.filter((_, j) => j !== i);
+                      setEditing({
+                        ...editing,
+                        options,
+                        answer:
+                          editing.answer === i
+                            ? 0
+                            : editing.answer > i
+                              ? editing.answer - 1
+                              : editing.answer,
+                      });
+                    }}
+                  >
+                    <Trash2 />
+                  </Button>
+                )}
               </div>
             ))}
+            <div className="flex items-center gap-3">
+              <input
+                className="control"
+                aria-label="Nova alternativa"
+                placeholder="Digite a nova alternativa"
+                value={newAlternative}
+                onChange={(e) => setNewAlternative(e.target.value)}
+              />
+              <Button
+                variant="outline"
+                type="button"
+                disabled={!newAlternative.trim()}
+                onClick={() => {
+                  if (!hasValidAlternatives(editing.options)) {
+                    toast.error("Preencha as alternativas atuais antes de adicionar outra.");
+                    return;
+                  }
+                  setEditing({
+                    ...editing,
+                    options: [...editing.options, newAlternative.trim()],
+                  });
+                  setNewAlternative("");
+                }}
+              >
+                <Plus />
+                Adicionar
+              </Button>
+            </div>
             <label className="field">
               Justificativa
               <textarea
@@ -635,6 +787,7 @@ export function QuestionBank({ review = false }: { review?: boolean }) {
 }
 export function ImportQuestions() {
   const { state, update, log } = useMentary();
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [step, setStep] = useState(0);
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
@@ -654,7 +807,11 @@ export function ImportQuestions() {
       return;
     }
     setFile(f);
+    setStep(0);
+    setExtracted([]);
+    setSaved(false);
   };
+  const startNewExtraction = () => fileInputRef.current?.click();
   const advance = () => {
     if (!file) return;
     setBusy(true);
@@ -680,6 +837,18 @@ export function ImportQuestions() {
         title="Importar questões"
         description="Do documento ao banco de questões, com revisão pedagógica em cada etapa."
       />
+      <input
+        ref={fileInputRef}
+        className="sr-only"
+        type="file"
+        aria-label="Selecionar novo documento"
+        accept=".pdf,.png,.jpg,.jpeg,.webp"
+        onChange={(e) => {
+          const input = e.currentTarget;
+          choose(input.files?.[0]);
+          input.value = "";
+        }}
+      />
       <div className="notice mb-6">
         <AlertCircle size={18} />
         <span>
@@ -687,6 +856,11 @@ export function ImportQuestions() {
           artificial. As questões apresentadas são exemplos locais.
         </span>
       </div>
+      {error && (
+        <p role="alert" className="text-destructive mb-4">
+          {error}
+        </p>
+      )}
       <div className="stepper">
         {labels.map((l, i) => (
           <div key={l} className={`step ${i <= step ? "active" : ""}`}>
@@ -709,25 +883,11 @@ export function ImportQuestions() {
               <Upload size={35} />
               <h2>Arraste seu documento até aqui</h2>
               <p className="subtext mt-3 mb-6">PDF, JPG, PNG ou WEBP · até 20 MB</p>
-              <Button asChild>
-                <label className="cursor-pointer">
-                  <Plus />
-                  Selecionar arquivo
-                  <input
-                    className="sr-only"
-                    type="file"
-                    aria-label="Selecionar documento"
-                    accept=".pdf,.png,.jpg,.jpeg,.webp"
-                    onChange={(e) => choose(e.target.files?.[0])}
-                  />
-                </label>
+              <Button type="button" onClick={startNewExtraction}>
+                <Plus />
+                Selecionar arquivo
               </Button>
             </div>
-            {error && (
-              <p role="alert" className="text-destructive mt-4">
-                {error}
-              </p>
-            )}
             {file && (
               <div className="list-item mt-5">
                 <FileText className="text-primary" />
@@ -762,12 +922,18 @@ export function ImportQuestions() {
         )}
         {step === 2 && (
           <div className="text-center py-10">
-            <FileText size={45} className="mx-auto text-primary mb-5" />
-            <h2>4 questões demonstrativas identificadas</h2>
+            <CheckCircle2 size={45} className="mx-auto text-success mb-5" />
+            <h2>Extração concluída</h2>
             <p className="subtext">
-              Enunciados, alternativas, gabaritos e classificações estão disponíveis para revisão.
+              4 questões demonstrativas identificadas e disponíveis para revisão.
             </p>
             <span className="badge mt-4">Extração simulada — nenhum processamento real</span>
+            <div className="mt-6">
+              <Button variant="outline" type="button" onClick={startNewExtraction}>
+                <Upload />
+                Enviar outro arquivo
+              </Button>
+            </div>
           </div>
         )}
         {step === 3 && (
@@ -909,6 +1075,19 @@ export function ImportQuestions() {
                     toast.error("Aprove pelo menos uma questão para salvar.");
                     return;
                   }
+                  if (
+                    approved.some(
+                      (q) =>
+                        q.text.trim().length < 10 ||
+                        !hasValidAlternatives(q.options) ||
+                        !q.reason.trim(),
+                    )
+                  ) {
+                    toast.error(
+                      "Corrija os enunciados, alternativas e justificativas antes de salvar.",
+                    );
+                    return;
+                  }
                   update((s) => ({ ...s, questions: [...approved, ...s.questions] }));
                   log(`${approved.length} questões importadas de ${file?.name}`);
                   setSaved(true);
@@ -919,6 +1098,12 @@ export function ImportQuestions() {
                 Salvar questões aprovadas
               </Button>
             )}
+            <div className="mt-4">
+              <Button variant="outline" type="button" onClick={startNewExtraction}>
+                <Upload />
+                Enviar outro arquivo
+              </Button>
+            </div>
           </div>
         )}
         {step < 4 && (

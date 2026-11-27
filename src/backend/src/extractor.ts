@@ -7,6 +7,7 @@ export type ExtractedQuestion = {
   statement: string;
   options: string[];
   answer?: number | null;
+  image?: string;
   warnings?: string[];
   source: {
     page?: number;
@@ -38,11 +39,21 @@ export async function extractFile(
     const parser = new PDFParse({ data: file.buffer });
     try {
       const parsed = await parser.getText();
-      const text = cleanExtractedText(parsed.text);
+      const text = cleanExtractedText(
+        parsed.pages.map((page) => `[[PAGE:${page.num}]]\n${page.text}`).join("\n"),
+      );
 
       // PDF escaneado normalmente não possui camada de texto; nesse caso, usa OCR.
       if (text.length >= 20) {
-        return buildResult(file, "pdf", text);
+        const result = buildResult(file, "pdf", text);
+        const images = await parser.getImage({
+          imageThreshold: 80,
+          imageDataUrl: true,
+          imageBuffer: false,
+        });
+        const pageInfo = await parser.getInfo({ parsePageInfo: true });
+        attachEmbeddedImages(result.questions, images.pages, pageInfo.pages);
+        return result;
       }
 
       return await extractPdfWithOcr(file, parser);
@@ -56,7 +67,7 @@ export async function extractFile(
     // Imagens são processadas pelo Tesseract com o modelo de português.
     const ocr = await recognizeImage(file.buffer);
     return {
-      ...buildResult(file, "image", ocr.text),
+      ...buildResult(file, "image", `[[PAGE:1]]\n${ocr.text}`),
       ocr: { engine: "tesseract", confidence: ocr.confidence },
     };
   }
@@ -126,6 +137,7 @@ async function extractPdfWithOcr(
 ): Promise<ExtractionResult> {
   const screenshots = await parser.getScreenshot({
     desiredWidth: 1800,
+    imageDataUrl: false,
     imageBuffer: true,
   });
   const pages: string[] = [];
@@ -146,6 +158,53 @@ async function extractPdfWithOcr(
     ...buildResult(file, "pdf-ocr", text),
     ocr: { engine: "tesseract", confidence },
   };
+}
+
+function attachEmbeddedImages(
+  questions: ExtractedQuestion[],
+  pages: Array<{ pageNumber: number; images: Array<{ dataUrl: string; width: number; height: number }> }>,
+  pageInfo: Array<{ pageNumber: number; width: number; height: number }>,
+): void {
+  for (const page of pages) {
+    const dimensions = pageInfo.find((item) => item.pageNumber === page.pageNumber);
+    const images = dimensions
+      ? page.images.filter((image) => !isWholePageImage(image, dimensions))
+      : page.images;
+    const visualQuestions = questions.filter(
+      (question) =>
+        question.source.page === page.pageNumber &&
+        /\b(gr[aá]ficos?|mapas?|figuras?|imagens?|ilustra(?:ç|c)[aã]o(?:s)?|fotografias?|fotos?|desenhos?|esquemas?|diagramas?|charges?|tirinhas?|cartuns?|animais?|c[eé]lulas?)\b/i.test(
+          question.statement,
+        ),
+    );
+    if (visualQuestions.length === 0) continue;
+    if (images.length === 1) {
+      visualQuestions.forEach((question) => {
+        question.image = images[0].dataUrl;
+      });
+      continue;
+    }
+    if (visualQuestions.length !== images.length) continue;
+
+    visualQuestions.forEach((question, index) => {
+      question.image = images[index].dataUrl;
+    });
+  }
+}
+
+function isWholePageImage(
+  image: { width: number; height: number },
+  page: { width: number; height: number },
+): boolean {
+  const imageRatio = image.width / image.height;
+  const pageRatio = page.width / page.height;
+  const aspectMismatch = Math.min(
+    Math.abs(imageRatio - pageRatio),
+    Math.abs(1 / imageRatio - pageRatio),
+  );
+  return aspectMismatch < 0.04 &&
+    image.width >= page.width * 0.7 &&
+    image.height >= page.height * 0.7;
 }
 
 // Executa o motor OCR e devolve o texto junto com a confiança média do resultado.
@@ -230,13 +289,19 @@ function cleanExtractedText(text: string): string {
     .filter((line) => line.length > 0)
     .filter((line) => !/^--\s*\d+\s+of\s+\d+\s*--$/i.test(line))
     .filter((line) => !/^(?:page|página)\s+\d+\s+of\s+\d+$/i.test(line))
+    .filter((line) => !/^.{0,120}\b(?:page|página)\s+\d+\s+de\s+\d+\s*$/i.test(line))
     .filter((line) => !/^avaliação de conhecimentos\s*[--]\s*simulado$/i.test(line))
     .join("\n")
     .trim();
 }
 
 function toStringArray(value: unknown): string[] {
-  if (Array.isArray(value)) return value.map(String);
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== null && item !== undefined)
+      .map((item) => String(item).trim())
+      .filter(Boolean);
+  }
   if (typeof value === "string" && value.trim()) {
     return value.split(/\s*[|;]\s*/).map((item) => item.trim()).filter(Boolean);
   }
