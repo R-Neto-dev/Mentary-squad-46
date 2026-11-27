@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
+import { animate, motion, useInView, useReducedMotion } from 'motion/react'
 import './App.css'
+import { AnimatedSelect } from './components/ui/animated-select'
+import './components/ui/cartoon-button.css'
 import ProfileMenu from './components/ui/profile-menu'
 
 type ApiStatus = 'checking' | 'online' | 'offline'
@@ -16,7 +19,36 @@ type ExtractedQuestion = {
 
 const apiUrl = import.meta.env['VITE_API_URL'] ?? 'http://localhost:3000'
 
+function validAlternatives(question: ExtractedQuestion): ExtractedQuestion {
+  if (question.type !== 'MULTIPLA ESCOLHA') return question
+  const kept = question.alternatives.map((text, index) => ({ text: text.trim(), index })).filter(item => item.text.length >= 2)
+  const answer = kept.findIndex(item => item.index === question.answer)
+  return { ...question, alternatives: kept.map(item => item.text), answer: answer < 0 ? null : answer }
+}
+
+function AnimatedMetric({ value, decimals = 0, suffix = '', digits = 1 }: { value: number; decimals?: number; suffix?: string; digits?: number }) {
+  const ref = useRef<HTMLElement>(null)
+  const visible = useInView(ref, { once: true })
+  const reduceMotion = useReducedMotion()
+  const [count, setCount] = useState(0)
+  useEffect(() => {
+    if (!visible || reduceMotion) return
+    const animation = animate(0, value, { duration: 1.2, ease: 'easeOut', onUpdate: setCount })
+    return () => animation.stop()
+  }, [visible, reduceMotion, value])
+  const format = (number: number) => number.toLocaleString('pt-BR', { minimumFractionDigits: decimals, maximumFractionDigits: decimals, minimumIntegerDigits: digits }) + suffix
+  return <strong ref={ref} aria-label={format(value)}><span aria-hidden="true">{format(reduceMotion ? value : count)}</span></strong>
+}
+
 function App() {
+  const reduceMotion = useReducedMotion()
+  const reveal = (delay = 0) => reduceMotion ? {} : {
+    initial: { opacity: 0, y: 20 },
+    whileInView: { opacity: 1, y: 0 },
+    viewport: { once: true, amount: 'some' as const },
+    transition: { duration: 0.48, delay, ease: [0.22, 1, 0.36, 1] as const },
+  }
+
   const [lightTheme, setLightTheme] = useState(() => {
     try { return localStorage.getItem('mentary-theme') === 'light' } catch { return false }
   })
@@ -25,21 +57,60 @@ function App() {
     try { localStorage.setItem('mentary-theme', lightTheme ? 'light' : 'blue') } catch { /* O tema funciona mesmo sem armazenamento. */ }
   }, [lightTheme])
   const requestRef = useRef<AbortController | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const [fileSelectionVersion, setFileSelectionVersion] = useState(0)
   const [ocrInfo, setOcrInfo] = useState('')
   const [savedQuestions, setSavedQuestions] = useState<ExtractedQuestion[]>(() => {
     try { const value: unknown = JSON.parse(localStorage.getItem('mentary-extractor-saved') ?? '[]')
       return Array.isArray(value) ? value.filter(q => q && typeof q.statement === 'string' && Array.isArray(q.alternatives) && q.alternatives.every((a: unknown) => typeof a === 'string') && typeof q.id === 'string' && (q.answer === null || (Number.isInteger(q.answer) && q.answer >= 0 && q.answer < q.alternatives.length) )).map(q => ({ ...q, type: q.alternatives.length ? q.type : 'DISCURSIVA' as const })) : []
     } catch { return [] }
   })
+  const [savedNoticeDismissed, setSavedNoticeDismissed] = useState(false)
+  useEffect(() => {
+    setSavedNoticeDismissed(false)
+    if (!savedQuestions.length) return
+    const timer = window.setTimeout(() => setSavedNoticeDismissed(true), 20000)
+    return () => window.clearTimeout(timer)
+  }, [savedQuestions])
   const [apiStatus, setApiStatus] = useState<ApiStatus>('checking')
   const [screen, setScreen] = useState<Screen>('extraction')
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [fileError, setFileError] = useState('')
   const [extracting, setExtracting] = useState(false)
+  const [extractionProgress, setExtractionProgress] = useState(0)
+  const [extractionComplete, setExtractionComplete] = useState(false)
+  const [resultVersion, setResultVersion] = useState(0)
+  const resultsRef = useRef<HTMLElement>(null)
+  const feedbackTimers = useRef(new Map<string, ReturnType<typeof setTimeout>[]>())
   const [questions, setQuestions] = useState<ExtractedQuestion[]>([])
   const [extractionMessage, setExtractionMessage] = useState('')
   const [selectedQuestions, setSelectedQuestions] = useState<string[]>([])
   const [editingQuestions, setEditingQuestions] = useState<string[]>([])
+  const [confirmingQuestions, setConfirmingQuestions] = useState<string[]>([])
+  const [saveFeedback, setSaveFeedback] = useState(0)
+  useEffect(() => {
+    if (!saveFeedback) return
+    const timer = window.setTimeout(() => setSaveFeedback(0), 2500)
+    return () => window.clearTimeout(timer)
+  }, [saveFeedback])
+  const [editMessages, setEditMessages] = useState<Record<string, string>>({})
+
+  const clearFeedbackTimers = (id?: string) => {
+    if (id !== undefined) {
+      feedbackTimers.current.get(id)?.forEach(clearTimeout)
+      feedbackTimers.current.delete(id)
+    } else {
+      feedbackTimers.current.forEach(timers => timers.forEach(clearTimeout))
+      feedbackTimers.current.clear()
+    }
+  }
+  useEffect(() => () => {
+    feedbackTimers.current.forEach(timers => timers.forEach(clearTimeout))
+  }, [])
+  useEffect(() => {
+    if (!resultVersion) return
+    resultsRef.current?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' })
+  }, [resultVersion])
 
   const [deletedQuestion, setDeletedQuestion] = useState<{
     question: ExtractedQuestion; index: number; selected: boolean; saved: boolean
@@ -66,13 +137,19 @@ function App() {
 
   const handleFile = (file?: File) => {
     if (extracting || !file) return
+    setSaveFeedback(0)
     setOcrInfo('')
     setDeletedQuestion(null)
     setFileError('')
     setQuestions([])
     setSelectedQuestions([])
     setEditingQuestions([])
+    clearFeedbackTimers()
+    setConfirmingQuestions([])
+    setEditMessages({})
     setExtractionMessage('')
+    setExtractionProgress(0)
+    setExtractionComplete(false)
     if (!file) return
     if (!/\.(pdf|jpg|jpeg|png|webp|bmp|txt|csv|xls|xlsx|json)$/i.test(file.name)) {
       setSelectedFile(null); setFileError('Formato não suportado. Escolha um dos tipos indicados.'); return
@@ -83,15 +160,28 @@ function App() {
       return
     }
     setSelectedFile(file)
+    setFileSelectionVersion((version) => version + 1)
   }
 
   const extractQuestions = async () => {
-    if (!selectedFile) return
+    if (!selectedFile || extracting) return
     setDeletedQuestion(null)
     setExtracting(true)
+    setExtractionProgress(0)
+    setQuestions([])
+    setExtractionMessage('')
+    setEditingQuestions([])
+    setConfirmingQuestions([])
+    setEditMessages({})
+    clearFeedbackTimers()
     setOcrInfo('')
     const controller = new AbortController()
     requestRef.current = controller
+    // La API retorna o resultado completo; o progresso visual é estimado e nunca chega a 100 antes da resposta.
+    const started = performance.now()
+    const progressTimer = setInterval(() => {
+      setExtractionProgress(Math.min(94, Math.round(94 * (1 - Math.exp(-(performance.now() - started) / 12000)))))
+    }, 150)
     setFileError('')
     try {
       const formData = new FormData()
@@ -112,14 +202,21 @@ function App() {
         ...(question.warnings ? { warnings: question.warnings } : {}),
         type: question.options.length ? 'MULTIPLA ESCOLHA' : 'DISCURSIVA',
       }))
+      clearInterval(progressTimer)
+      setExtractionProgress(100)
+      await new Promise(resolve => setTimeout(resolve, 450))
+      controller.signal.throwIfAborted()
+      setExtractionComplete(true)
       setQuestions(extractedQuestions)
       setSelectedQuestions(extractedQuestions.map((question) => question.id))
       setExtractionMessage(extractedQuestions.length ? `${extractedQuestions.length} questão(ões) extraída(s). Revise antes de salvar.` : 'Nenhuma questão numerada foi identificada. Confira se há enunciados e alternativas legíveis no arquivo.')
       if (data.data?.ocr) setOcrInfo(`Leitura por OCR · confiança média: ${Math.round(data.data.ocr.confidence)}%. Revise principalmente números, símbolos e gabaritos.`)
       else setOcrInfo('Leitura direta do texto. Gabaritos só são preenchidos quando identificados explicitamente no arquivo.')
+      if (extractedQuestions.length) setResultVersion(version => version + 1)
     } catch (error) {
       setFileError(controller.signal.aborted ? 'Extração cancelada.' : error instanceof Error ? error.message : 'Falha ao extrair o arquivo.')
     } finally {
+      clearInterval(progressTimer)
       requestRef.current = null
       setExtracting(false)
     }
@@ -169,9 +266,41 @@ function App() {
   }
 
   const toggleEditing = (id: string) => {
+    clearFeedbackTimers(id)
+    setConfirmingQuestions(current => current.filter(questionId => questionId !== id))
+    setEditMessages(current => ({ ...current, [id]: '' }))
     setEditingQuestions((current) => current.includes(id)
       ? current.filter((questionId) => questionId !== id)
       : [...current, id])
+  }
+
+  const confirmQuestion = (id: string) => {
+    clearFeedbackTimers(id)
+    const question = questions.find(item => item.id === id)
+    if (!question) return
+    const cleaned = validAlternatives(question)
+    updateQuestion(id, cleaned)
+    if (!cleaned.statement.trim() || (cleaned.type === 'MULTIPLA ESCOLHA' && cleaned.alternatives.length < 2)) {
+      setEditMessages(current => ({ ...current, [id]: !cleaned.statement.trim() ? 'Preencha o enunciado antes de confirmar.' : 'Adicione pelo menos duas alternativas com 2 ou mais caracteres. Campos vazios ou curtos foram removidos.' }))
+      return
+    }
+    if (cleaned.type === 'MULTIPLA ESCOLHA' && (cleaned.answer === null || !Number.isInteger(cleaned.answer) || cleaned.answer < 0 || cleaned.answer >= cleaned.alternatives.length)) {
+      setEditMessages(current => ({ ...current, [id]: 'Selecione o gabarito antes de confirmar a questão.' }))
+      return
+    }
+    const removed = question.alternatives.length - cleaned.alternatives.length
+    setEditMessages(current => ({ ...current, [id]: removed ? `${removed} alternativa(s) com menos de 2 caracteres removida(s).` : '' }))
+    setConfirmingQuestions(current => [...current.filter(questionId => questionId !== id), id])
+    feedbackTimers.current.set(id, [
+      setTimeout(() => {
+        setEditingQuestions(current => current.filter(questionId => questionId !== id))
+        setConfirmingQuestions(current => current.filter(questionId => questionId !== id))
+      }, 250),
+      setTimeout(() => {
+        setEditMessages(current => ({ ...current, [id]: '' }))
+        feedbackTimers.current.delete(id)
+      }, 5000),
+    ])
   }
 
   const selectedNumbering = new Map(questions
@@ -181,20 +310,23 @@ function App() {
     ...question, number: selectedNumbering.get(question.id) ?? question.number,
   }))
 
-  const selectedForReview = displayQuestions.filter(q => selectedQuestions.includes(q.id))
+  const selectedForReview = displayQuestions.filter(q => selectedQuestions.includes(q.id)).map(validAlternatives)
   const reviewErrors = (items: ExtractedQuestion[]) => items.flatMap(q => [
     ...(!q.statement.trim() ? [`Questão ${q.number}: enunciado vazio.`] : []),
     ...(q.type === 'MULTIPLA ESCOLHA' && (q.alternatives.length < 2 || q.alternatives.some(a => !a.trim())) ? [`Questão ${q.number}: preencha pelo menos duas alternativas.`] : []),
+    ...(q.type === 'MULTIPLA ESCOLHA' && (q.answer === null || !Number.isInteger(q.answer) || q.answer < 0 || q.answer >= q.alternatives.length) ? [`Questão ${q.number}: informe um gabarito válido antes de salvar ou exportar.`] : []),
   ])
   const questionsWithoutAnswer = selectedForReview.filter(q =>
     q.type === 'MULTIPLA ESCOLHA' && (q.answer === null || !Number.isInteger(q.answer) || q.answer < 0 || q.answer >= q.alternatives.length))
   const saveSelectedQuestions = () => {
+    setSaveFeedback(0)
     if (!selectedForReview.length) { setFileError('Selecione pelo menos uma questão para salvar.'); return }
-    const errors = [...reviewErrors(selectedForReview), ...questionsWithoutAnswer.map(q => `Questão ${q.number}: informe um gabarito válido antes de salvar.`)]
+    const errors = reviewErrors(selectedForReview)
     if (errors.length) { setFileError(errors.join(' ')); return }
     try {
       localStorage.setItem('mentary-extractor-saved', JSON.stringify(selectedForReview))
       setSavedQuestions(selectedForReview)
+      setSaveFeedback(performance.now())
       setFileError('')
       setExtractionMessage(`${selectedForReview.length} questão(ões) salva(s) neste navegador. Este salvamento substitui o lote anterior.`)
     } catch { setFileError('Não foi possível salvar no navegador. Exporte o JSON para guardar sua revisão.') }
@@ -241,21 +373,21 @@ function App() {
   return (
     <div className={`app-shell${lightTheme ? ' theme-light' : ''}`}>
       <header className="mentary-header">
-        <a className="mentary-home" href="/" onClick={(event) => { event.preventDefault(); setScreen('dashboard') }} aria-label="Mentary - início">
+        <motion.a {...reveal()} className="mentary-home" href="/" onClick={(event) => { event.preventDefault(); setScreen('dashboard') }} aria-label="Mentary - início">
           <img src="/marca_mentary_horizontal.webp" alt="Mentary" width="200" />
-        </a>
+        </motion.a>
         <ProfileMenu lightTheme={lightTheme} onThemeChange={setLightTheme} />
       </header>
-      <aside className="mascot-column" aria-label="Mascote da Mentary">
+      <motion.aside {...reveal(0.1)} className="mascot-column" aria-label="Mascote da Mentary">
         <img className="mentary-mascot" src="/capivara.png" alt="Capivara da Mentary com óculos de realidade virtual" width="1280" height="1280" />
-      </aside>
+      </motion.aside>
       <main className="content">
         {screen === 'extraction' ? (
           <section className="extraction-screen">
             <button className="back-button" type="button" onClick={() => setScreen('dashboard')}>
               ← Voltar para o painel
             </button>
-            <div className="extraction-heading">
+            <motion.div {...reveal()} className="extraction-heading">
               <div>
                 <p className="eyebrow">CAPACIDADE 1</p>
                 <h1>Extrair questões</h1>
@@ -264,38 +396,56 @@ function App() {
                 </p>
               </div>
               <span className="step-indicator">{extracting ? 'Lendo material.' : questions.length ? '2 de 3 · Revisar e exportar' : '1 de 3 · Enviar material'}</span>
-            </div>
+            </motion.div>
 
-            <label
+            <motion.div {...reveal(0.08)}
               aria-disabled={extracting}
               className={`upload-area ${selectedFile ? 'has-file' : ''}`}
-              htmlFor="material-upload"
               onDragOver={(event) => event.preventDefault()}
               onDrop={(event) => {
                 event.preventDefault()
                 handleFile(event.dataTransfer.files[0])
               }}
             >
-              <span className="upload-icon">{selectedFile ? 'V' : '↑'}</span>
-              <strong>{selectedFile ? selectedFile.name : 'Arraste seu arquivo aqui'}</strong>
-              <span>{selectedFile ? 'Arquivo selecionado. Clique para trocar.' : 'ou clique para procurar no computador'}</span>
+              {selectedFile && <span key={fileSelectionVersion} className="upload-success-fill" aria-hidden="true" />}
+              <span className={`upload-icon ${selectedFile ? 'file-type-icon' : ''}`} aria-hidden="true">
+                {selectedFile ? (
+                  <>
+                    <svg width="36" height="40" viewBox="0 0 36 40" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round"><path d="M8 2h13l9 9v25a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z" /><path d="M21 2v9h9" /></svg>
+                    <span>{selectedFile.name.split('.').pop()?.toUpperCase()}</span>
+                  </>
+                ) : '↑'}
+              </span>
+              <div className="upload-file-row">
+                <label className="upload-file-label" htmlFor="material-upload"><strong>{selectedFile ? selectedFile.name : 'Arraste seu arquivo aqui'}</strong></label>
+                {selectedFile && <button className="replace-file-button" type="button" disabled={extracting} aria-label="Trocar arquivo" title="Trocar arquivo" onClick={() => fileInputRef.current?.click()}>
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 7H4m0 0 4-4M4 7l4 4M4 17h16m0 0-4-4m4 4-4 4" /></svg>
+                </button>}
+              </div>
+              {selectedFile ? <span role="status">Arquivo anexado. Pronto para extrair.</span> : <button className="browse-file-button" type="button" onClick={() => fileInputRef.current?.click()}>ou clique aqui para procurar no computador</button>}
               <small>PDF, imagens, TXT, CSV, XLS/XLSX ou JSON · até 10 MB</small>
               <input
                 id="material-upload"
+                ref={fileInputRef}
                 type="file"
                 accept=".pdf,.jpg,.jpeg,.png,.webp,.bmp,.txt,.csv,.xls,.xlsx,.json"
                 disabled={extracting}
-                onChange={(event) => handleFile(event.target.files?.[0])}
+                onChange={(event) => { handleFile(event.target.files?.[0]); event.target.value = '' }}
               />
-            </label>
+            </motion.div>
             {fileError && <p className="file-error" role="alert">{fileError}</p>}
-            {selectedFile && <button className="primary-button extract-button" type="button" onClick={extractQuestions} disabled={extracting}>
-              {extracting ? 'Extraindo questões...' : 'Iniciar extração'}
+            {selectedFile && <button className={`primary-button extract-button ${extracting ? 'is-extracting' : ''} ${extractionComplete ? 'is-complete' : ''}`} type="button" onClick={extractQuestions} disabled={extracting || extractionComplete} aria-describedby={extracting ? 'extraction-status' : undefined}>
+              {(extracting || extractionComplete) && <span className="extract-button-fill" style={{ width: `${extractionProgress}%` }} aria-hidden="true" />}
+              <span className="extract-button-content">
+                {(extracting || extractionComplete) && <span className={extractionProgress === 100 ? 'extraction-check' : 'extraction-spinner'} aria-hidden="true">{extractionProgress === 100 ? '✓' : ''}</span>}
+                <span>{extractionComplete || (extracting && extractionProgress === 100) ? 'Concluído' : extracting ? 'Extraindo' : 'Iniciar extração'}</span>
+                {(extracting || extractionComplete) && <span className="extraction-percentage">{extractionProgress}%</span>}
+              </span>
             </button>}
-            {extracting && <div className="extraction-progress" role="status" aria-live="polite"><progress aria-label="Extração em andamento" /><span>Lendo o arquivo. O OCR pode levar alguns minutos.</span><button type="button" className="alternative-add" onClick={() => requestRef.current?.abort()}>Cancelar extração</button></div>}
+            {extracting && <div className="extraction-progress"><span id="extraction-status" role="status">{extractionProgress === 100 ? 'Arquivo processado. Preparando as questões…' : 'Progresso estimado. O OCR pode levar alguns minutos.'}</span><button type="button" className="alternative-add" onClick={() => requestRef.current?.abort()}>Cancelar extração</button></div>}
             {ocrInfo && <p className="review-note">{ocrInfo}</p>}
-            {savedQuestions.length > 0 && <div className="saved-lot"><span>{savedQuestions.length} questão(ões) guardada(s) neste navegador.</span><button type="button" className="alternative-add" disabled={extracting} onClick={restoreSaved}>Abrir lote salvo</button></div>}
-            {extractionMessage && <p className="extraction-message">{extractionMessage}</p>}
+            {savedQuestions.length > 0 && (!questions.length || !savedNoticeDismissed) && <div className="saved-lot"><span>{savedQuestions.length} questão(ões) guardada(s) neste navegador.</span><button type="button" className="alternative-add" disabled={extracting} onClick={restoreSaved}>Abrir lote salvo</button></div>}
+            {extractionMessage && <p className={`extraction-message${extractionComplete ? ' extraction-success' : ''}`}>{extractionMessage}</p>}
             {deletedQuestion && (
               <div className="delete-notice" role="status">
                 <span>Questão {deletedQuestion.question.number} excluída.</span>
@@ -303,93 +453,101 @@ function App() {
               </div>
             )}
             {questions.length > 0 && (
-              <section className="questions-result">
-                <div className="questions-header">
+              <section className="questions-result" ref={resultsRef}>
+                <motion.div {...reveal()} className="questions-header">
                   <div>
                     <h2>Questões extraídas</h2>
                     <p>Selecione as questões que deseja salvar.</p>
                   </div>
-                  <button className="primary-button save-button" type="button" onClick={saveSelectedQuestions} disabled={!selectedQuestions.length || questionsWithoutAnswer.length > 0} aria-describedby={questionsWithoutAnswer.length ? "answer-required" : undefined}>
-                    Salvar selecionadas ({selectedQuestions.length})
+                  <button className={`primary-button save-button${saveFeedback ? ' save-success' : ''}`} type="button" onClick={saveSelectedQuestions} disabled={!selectedQuestions.length || questionsWithoutAnswer.length > 0} aria-describedby={questionsWithoutAnswer.length ? "answer-required" : undefined}>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2Z" /><path d="M7 3v6h10V3M7 21v-8h10v8" /></svg>
+                    <span key={saveFeedback} aria-live="polite">{saveFeedback ? '✓ Seleção salva' : `Salvar selecionadas (${selectedQuestions.length})`}</span>
                   </button>
-                </div>
+                </motion.div>
                 {questionsWithoutAnswer.length > 0 && <p id="answer-required" className="question-warning" role="status">
                   Salvamento bloqueado: informe o gabarito da(s) questão(ões) {questionsWithoutAnswer.map(q => q.number).join(', ')}. Clique no lápis para editar ou desmarque as que não deseja salvar.
                 </p>}
                 <div className="review-tools">
-                  <button type="button" className="alternative-add" onClick={() => setSelectedQuestions(questions.map(q => q.id))}>Selecionar todas</button>
-                  <button type="button" className="alternative-add" onClick={() => setSelectedQuestions([])}>Desmarcar todas</button>
+                  <button type="button" className="alternative-add select-all-button" onClick={() => setSelectedQuestions(questions.map(q => q.id))}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m3 6 2 2 4-4m-6 12 2 2 4-4M13 6h8M13 16h8M13 21h8" /></svg>Selecionar todas</button>
+                  <button type="button" className="alternative-add deselect-all-button" onClick={() => setSelectedQuestions([])}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 5h18M3 10h10M3 15h10M3 20h18m-5-9 5 5m0-5-5 5" /></svg>Desmarcar todas</button>
                   <button type="button" className="alternative-add" disabled={!selectedQuestions.length} onClick={() => exportQuestions('json')}>Exportar JSON</button>
                   <button type="button" className="alternative-add" disabled={!selectedQuestions.length} onClick={() => exportQuestions('csv')}>Exportar CSV</button>
                   <span>{selectedForReview.filter(q => q.type === 'MULTIPLA ESCOLHA' && q.answer === null).length} objetiva(s) selecionada(s) sem gabarito</span>
                 </div>
                 <p className="review-note">O salvamento guarda apenas o lote selecionado neste navegador. Gabaritos extraídos precisam de conferência humana.</p>
                 {displayQuestions.map((question) => (
-                  <article className={`question-card ${selectedQuestions.includes(question.id) ? 'selected' : ''}`} key={question.id}>
+                  <motion.article {...reveal()} className={`question-card ${selectedQuestions.includes(question.id) ? 'selected' : ''}`} key={question.id}>
                     <div className="question-toolbar">
                       <label className="question-select">
                         <input type="checkbox" checked={selectedQuestions.includes(question.id)} onChange={() => toggleQuestion(question.id)} />
                         <span className="question-number">{question.number} | Questão</span>
                       </label>
-                      <button
-                        className="edit-button"
+                      {editingQuestions.includes(question.id) ? (
+                        <button className="delete-question" type="button" onClick={() => deleteQuestion(question.id)} aria-label={`Excluir questão ${question.number}`}>
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6" /></svg>
+                          Excluir questão
+                        </button>
+                      ) : <button
+                        className="edit-button question-edit-trigger"
                         type="button"
                         onClick={() => toggleEditing(question.id)}
-                        aria-label={editingQuestions.includes(question.id) ? `Fechar edição da questão ${question.number}` : `Editar questão ${question.number}`}
-                        title={editingQuestions.includes(question.id) ? 'Fechar edição' : 'Editar questão'}
+                        aria-label={`Editar questão ${question.number}`}
                       >
-                        {editingQuestions.includes(question.id) ? (
-                          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>
-                        ) : (
-                          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m16 3 5 5M4 15 16 3l5 5L9 20l-6 1 1-6Z" /></svg>
-                        )}
-                      </button>
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                          <path d="m4 16.5-.8 4.3 4.3-.8L18 9.5 14.5 6 4 16.5ZM16 4.5 17.5 3a1.5 1.5 0 0 1 2.1 0L21 4.4a1.5 1.5 0 0 1 0 2.1L19.5 8 16 4.5Z" />
+                        </svg>
+                        Editar
+                      </button>}
                     </div>
                     {editingQuestions.includes(question.id) ? (
-                      <>
-                        <div className="question-edit-actions">
-                          <span>Revise o enunciado e as alternativas.</span>
-                          <button className="delete-question" type="button" onClick={() => deleteQuestion(question.id)}
-                            aria-label={`Excluir questão ${question.number}`}>Excluir questão</button>
-                        </div>
+                      <div className="question-editor">
+                        <p className="question-edit-hint"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7v.1" /></svg><span>Revise o enunciado e as alternativas.</span></p>
                         <label className="field-label" htmlFor={`statement-${question.id}`}>Enunciado</label>
                         <textarea
+                          ref={element => {
+                            if (element) {
+                              element.style.height = 'auto'
+                              element.style.height = `${element.scrollHeight + 2}px`
+                            }
+                          }}
                           id={`statement-${question.id}`}
                           className="question-edit"
                           value={question.statement}
                           onChange={(event) => updateQuestion(question.id, { statement: event.target.value })}
-                          rows={3}
+                          rows={2}
                         />
-                        <div className="answer-field">
-                          <label className="field-label" htmlFor={`type-${question.id}`}>Tipo de questão</label>
-                          <select id={`type-${question.id}`} value={question.type} onChange={event => updateQuestion(question.id, { type: event.target.value as ExtractedQuestion['type'], answer: null, warnings: [] })}>
-                            <option value="MULTIPLA ESCOLHA">Múltipla escolha</option>
-                            <option value="DISCURSIVA">Discursiva (resposta escrita)</option>
-                          </select>
+                        <div className="question-settings">
+                          <div className="answer-field">
+                            <label className="field-label" htmlFor={`type-${question.id}`}>Tipo de questão</label>
+                            <AnimatedSelect id={`type-${question.id}`} value={question.type}
+                              options={[{ value: 'MULTIPLA ESCOLHA', label: 'Múltipla escolha' }, { value: 'DISCURSIVA', label: 'Discursiva (resposta escrita)' }]}
+                              onChange={value => updateQuestion(question.id, { type: value as ExtractedQuestion['type'], answer: null, warnings: [] })} />
+                          </div>
+                          {question.type === 'MULTIPLA ESCOLHA' && (
+                            <div className="answer-field">
+                              <label className="field-label" htmlFor={`answer-${question.id}`}>Gabarito</label>
+                              <AnimatedSelect id={`answer-${question.id}`} value={question.answer === null ? '' : String(question.answer)}
+                                disabled={question.alternatives.length === 0}
+                                options={question.alternatives.map((_, index) => ({ value: String(index), label: `Alternativa ${String.fromCharCode(65 + index)}` }))}
+                                onChange={value => updateQuestion(question.id, { answer: value === '' ? null : Number(value) })} />
+                              {question.alternatives.length === 0 && <small>Adicione alternativas para informar o gabarito.</small>}
+                            </div>
+                          )}
                         </div>
                         {question.type === 'DISCURSIVA' && <p className="review-note">Resposta escrita. Não exige alternativas nem gabarito de múltipla escolha. Se as alternativas não foram reconhecidas, altere o tipo e adicione-as manualmente.</p>}
                         {question.type === 'MULTIPLA ESCOLHA' && <>
-                        <div className="answer-field">
-                          <label className="field-label" htmlFor={`answer-${question.id}`}>Gabarito</label>
-                          <select id={`answer-${question.id}`} value={question.answer ?? ''}
-                            disabled={question.alternatives.length === 0}
-                            onChange={(event) => updateQuestion(question.id, { answer: event.target.value === '' ? null : Number(event.target.value) })}>
-                            <option value="">Não informado</option>
-                            {question.alternatives.map((_, index) => (
-                              <option key={index} value={index}>Alternativa {String.fromCharCode(65 + index)}</option>
-                            ))}
-                          </select>
-                          {question.alternatives.length === 0 && <small>Adicione alternativas para informar o gabarito.</small>}
-                        </div>
-                        {question.alternatives.length === 0 && <button className="alternative-add" type="button" onClick={() => addAlternative(question.id)}>+ Adicionar alternativa</button>}
                         {question.alternatives.length > 0 && (
                           <fieldset className="alternatives-edit">
                             <legend>Alternativas</legend>
+                            <p className="alternative-edit-hint">Mínimo de 2 caracteres por alternativa. Campos vazios ou mais curtos serão descartados ao confirmar.</p>
                             {question.alternatives.map((alternative, alternativeIndex) => (
                               <label key={`${question.id}-${alternativeIndex}`} className={`alternative-field ${question.answer === alternativeIndex ? 'correct-alternative-edit' : ''}`}>
                                 <span>{String.fromCharCode(65 + alternativeIndex)}</span>
                                 <input
                                   value={alternative}
+                                  aria-label={`Alternativa ${String.fromCharCode(65 + alternativeIndex)}`}
+                                  placeholder="Digite a alternativa (mín. 2 caracteres)"
+                                  minLength={2}
                                   onChange={(event) => updateAlternative(question.id, alternativeIndex, event.target.value)}
                                 />
                                 <button
@@ -399,19 +557,16 @@ function App() {
                                   aria-label={`Excluir alternativa ${String.fromCharCode(65 + alternativeIndex)}`}
                                   title="Excluir alternativa"
                                 >
-                                  ×
+                                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6" /></svg>
                                 </button>
                               </label>
                             ))}
-                            <button className="alternative-add" type="button" onClick={() => addAlternative(question.id)}>
-                              + Adicionar alternativa
-                            </button>
                           </fieldset>
                         )}
                         </>}
-                      </>
+                      </div>
                     ) : (
-                      <>
+                      <div className="question-preview">
                         <p className="question-statement">{question.statement}</p>
                         {question.type === 'MULTIPLA ESCOLHA' && question.alternatives.length > 0 && (
                           <ol className="alternatives" type="A">
@@ -424,11 +579,19 @@ function App() {
                             ))}
                           </ol>
                         )}
-                      </>
+                      </div>
                     )}
+                    {editMessages[question.id] && <p className="question-edit-message" role="status"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7v.1" /></svg><span>{editMessages[question.id]}</span></p>}
+                    {editingQuestions.includes(question.id) && <div className="question-confirm-footer">
+                      {question.type === 'MULTIPLA ESCOLHA' && <button className="alternative-add" type="button" onClick={() => addAlternative(question.id)}>+ Adicionar alternativa</button>}
+                      <button type="button" className="confirm-question-button" disabled={confirmingQuestions.includes(question.id)} onClick={() => confirmQuestion(question.id)}>
+                        Confirmar
+                        {confirmingQuestions.includes(question.id) && <svg className="confirmation-tick" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>}
+                      </button>
+                    </div>}
                     {question.warnings?.filter(() => question.type === 'MULTIPLA ESCOLHA').map((warning, index) => <p className="question-warning" key={index}>{warning}</p>)}
-                    <small className="question-type">{question.type === 'DISCURSIVA' ? 'DISCURSIVA · Resposta escrita · Gabarito de alternativas não se aplica' : `MULTIPLA ESCOLHA · ${question.answer === null ? 'Gabarito não informado' : 'Gabarito: alternativa ' + String.fromCharCode(65 + question.answer)}`}</small>
-                  </article>
+                    <small className="question-type"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7v.1" /></svg><span>{question.type === 'DISCURSIVA' ? 'DISCURSIVA · Resposta escrita · Gabarito de alternativas não se aplica' : `MULTIPLA ESCOLHA · ${question.answer === null ? 'Gabarito não informado' : 'Gabarito: alternativa ' + String.fromCharCode(65 + question.answer)}`}</span></small>
+                  </motion.article>
                 ))}
               </section>
             )}
@@ -438,7 +601,7 @@ function App() {
           </section>
         ) : (
           <>
-        <section className="welcome">
+        <motion.section {...reveal()} className="welcome">
           <div>
             <p className="eyebrow">PAINEL EDUCACIONAL</p>
             <h1>Olá, Reginaldo!</h1>
@@ -449,45 +612,45 @@ function App() {
           <button className="primary-button" type="button" onClick={() => setScreen('extraction')}>
             + Novo material
           </button>
-        </section>
+        </motion.section>
 
         <section className="metrics" aria-label="Resumo da rede">
-          <article className="metric-card">
-            <span className="metric-icon purple">?</span>
+          <motion.article {...reveal()} className="metric-card">
+            <span className="metric-icon purple"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 21h18M5 21V8l7-5 7 5v13M9 21v-6h6v6M9 9h.01M15 9h.01M9 12h.01M15 12h.01" /></svg></span>
             <div>
               <p>Escolas acompanhadas</p>
-              <strong>12</strong>
+              <AnimatedMetric value={12} />
               <small>+2 este mês</small>
             </div>
-          </article>
-          <article className="metric-card">
-            <span className="metric-icon blue">?</span>
+          </motion.article>
+          <motion.article {...reveal(0.05)} className="metric-card">
+            <span className="metric-icon blue"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 4H5v17h14V4h-4M9 3h6v4H9zM8 12l2 2 5-5M8 18h8" /></svg></span>
             <div>
               <p>Avaliações aplicadas</p>
-              <strong>48</strong>
+              <AnimatedMetric value={48} />
               <small>+8 este mês</small>
             </div>
-          </article>
-          <article className="metric-card">
-            <span className="metric-icon green">?</span>
+          </motion.article>
+          <motion.article {...reveal(0.1)} className="metric-card">
+            <span className="metric-icon green"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 20V4M4 20h17M8 16v-4M13 16V8M18 16V5" /></svg></span>
             <div>
               <p>Média da rede</p>
-              <strong>72,4%</strong>
+              <AnimatedMetric value={72.4} decimals={1} suffix="%" />
               <small className="positive">+4,2% vs. período anterior</small>
             </div>
-          </article>
-          <article className="metric-card">
-            <span className="metric-icon orange">!</span>
+          </motion.article>
+          <motion.article {...reveal(0.15)} className="metric-card">
+            <span className="metric-icon orange"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m12 3 10 18H2L12 3ZM12 9v5M12 17h.01" /></svg></span>
             <div>
               <p>Descritores críticos</p>
-              <strong>07</strong>
+              <AnimatedMetric value={7} digits={2} />
               <small className="warning">Requer atenção</small>
             </div>
-          </article>
+          </motion.article>
         </section>
 
         <section className="dashboard-grid">
-          <article className="panel performance-panel">
+          <motion.article {...reveal()} className="panel performance-panel">
             <div className="panel-heading">
               <div>
                 <h2>Desempenho da rede</h2>
@@ -505,15 +668,18 @@ function App() {
               <div className="bars">
                 {[52, 58, 55, 66, 70, 76].map((height, index) => (
                   <div className="bar-column" key={index}>
-                    <div className="bar" style={{ height: `${height}%` }} />
+                    <motion.div className="bar" style={{ height: `${height}%`, transformOrigin: 'bottom' }}
+                      initial={reduceMotion ? false : { scaleY: 0 }}
+                      whileInView={{ scaleY: 1 }} viewport={{ once: true }}
+                      transition={{ duration: reduceMotion ? 0 : 0.85, delay: reduceMotion ? 0 : index * 0.08, ease: [0.22, 1, 0.36, 1] }} />
                     <span>{['Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out'][index]}</span>
                   </div>
                 ))}
               </div>
             </div>
-          </article>
+          </motion.article>
 
-          <article className="panel activity-panel">
+          <motion.article {...reveal(0.06)} className="panel activity-panel">
             <div className="panel-heading">
               <div>
                 <h2>Atividade recente</h2>
@@ -522,11 +688,11 @@ function App() {
               <button className="text-button" type="button">Ver tudo</button>
             </div>
             <ul className="activity-list">
-              <li><span className="activity-dot green-dot" /><div><strong>Simulado concluído</strong><small>Escola Horizonte · há 2 horas</small></div></li>
-              <li><span className="activity-dot purple-dot" /><div><strong>Novo material processado</strong><small>12 questões extraídas · ontem</small></div></li>
-              <li><span className="activity-dot orange-dot" /><div><strong>Alerta de desempenho</strong><small>Descritor EF07MA05 · ontem</small></div></li>
+              <motion.li {...reveal(0.1)}><span className="activity-dot green-dot" /><div><strong>Simulado concluído</strong><small>Escola Horizonte · há 2 horas</small></div></motion.li>
+              <motion.li {...reveal(0.1)}><span className="activity-dot purple-dot" /><div><strong>Novo material processado</strong><small>12 questões extraídas · ontem</small></div></motion.li>
+              <motion.li {...reveal(0.1)}><span className="activity-dot orange-dot" /><div><strong>Alerta de desempenho</strong><small>Descritor EF07MA05 · ontem</small></div></motion.li>
             </ul>
-          </article>
+          </motion.article>
         </section>
 
         <div className={`api-status ${apiStatus}`}>
