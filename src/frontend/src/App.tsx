@@ -63,8 +63,9 @@ function App() {
   const [fileSelectionVersion, setFileSelectionVersion] = useState(0)
   const [ocrInfo, setOcrInfo] = useState('')
   const [savedQuestions, setSavedQuestions] = useState<ExtractedQuestion[]>(() => {
-    try { const value: unknown = JSON.parse(localStorage.getItem('mentary-extractor-saved') ?? '[]')
-      return Array.isArray(value) ? value.filter(q => q && typeof q.statement === 'string' && Array.isArray(q.alternatives) && q.alternatives.every((a: unknown) => typeof a === 'string') && typeof q.id === 'string' && (q.answer === null || (Number.isInteger(q.answer) && q.answer >= 0 && q.answer < q.alternatives.length) )).map(q => ({ ...q, type: q.alternatives.length ? q.type : 'DISCURSIVA' as const })) : []
+    try {
+      const value: unknown = JSON.parse(localStorage.getItem('mentary-extractor-saved') ?? '[]')
+      return Array.isArray(value) ? value.filter(q => q && typeof q.statement === 'string' && Array.isArray(q.alternatives) && q.alternatives.every((a: unknown) => typeof a === 'string') && typeof q.id === 'string' && (q.answer === null || (Number.isInteger(q.answer) && q.answer >= 0 && q.answer < q.alternatives.length))).map(q => ({ ...q, type: q.alternatives.length ? q.type : 'DISCURSIVA' as const })) : []
     } catch { return [] }
   })
   const [savedNoticeDismissed, setSavedNoticeDismissed] = useState(false)
@@ -88,6 +89,8 @@ function App() {
   const [extractionCompleted, setExtractionCompleted] = useState(false)
   const [selectedQuestions, setSelectedQuestions] = useState<string[]>([])
   const [editingQuestions, setEditingQuestions] = useState<string[]>([])
+  const [alternativeDrafts, setAlternativeDrafts] = useState<Record<string, string>>({})
+
   const [confirmingQuestions, setConfirmingQuestions] = useState<string[]>([])
   const [saveFeedback, setSaveFeedback] = useState(0)
   useEffect(() => {
@@ -114,6 +117,7 @@ function App() {
     resultsRef.current?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' })
   }, [resultVersion])
 
+
   const [deletedQuestion, setDeletedQuestion] = useState<{
     question: ExtractedQuestion; index: number; selected: boolean; saved: boolean
   } | null>(null)
@@ -121,8 +125,10 @@ function App() {
   const deleteQuestion = (id: string) => {
     const index = questions.findIndex((question) => question.id === id)
     if (index < 0) return
-    setDeletedQuestion({ question: questions[index]!, index,
-      selected: selectedQuestions.includes(id), saved: savedQuestions.some((question) => question.id === id) })
+    setDeletedQuestion({
+      question: questions[index]!, index,
+      selected: selectedQuestions.includes(id), saved: savedQuestions.some((question) => question.id === id)
+    })
     setQuestions((current) => current.filter((question) => question.id !== id))
     setSelectedQuestions((current) => current.filter((questionId) => questionId !== id))
     setEditingQuestions((current) => current.filter((questionId) => questionId !== id))
@@ -153,6 +159,7 @@ function App() {
     setExtractionProgress(0)
     setExtractionComplete(false)
     if (!file) return
+
     if (!/\.(pdf|jpg|jpeg|png|webp|bmp|txt|csv|xls|xlsx|json)$/i.test(file.name)) {
       setFileError('Formato não suportado. Escolha um dos tipos indicados.')
       return
@@ -302,11 +309,11 @@ function App() {
     setQuestions((current) => current.map((question) => (
       question.id === questionId
         ? {
-            ...question,
-            alternatives: question.alternatives.filter((_, index) => index !== alternativeIndex),
-            answer: question.answer === alternativeIndex ? null
-              : question.answer !== null && question.answer > alternativeIndex ? question.answer - 1 : question.answer,
-          }
+          ...question,
+          alternatives: question.alternatives.filter((_, index) => index !== alternativeIndex),
+          answer: question.answer === alternativeIndex ? null
+            : question.answer !== null && question.answer > alternativeIndex ? question.answer - 1 : question.answer,
+        }
         : question
     )))
   }
@@ -388,10 +395,10 @@ function App() {
       if (/^[\s]*[=+@-]/.test(text)) text = "'" + text
       return '"' + text.replaceAll('"', '""') + '"'
     }
-    const rows = selectedForReview.map(q => ({number:Number(q.number),statement:q.statement,type:q.type,options:q.type === 'DISCURSIVA' ? [] : q.alternatives,answer_index:q.type === 'DISCURSIVA' ? null : q.answer,gabarito:q.type === 'DISCURSIVA' || q.answer === null ? null : String.fromCharCode(65 + q.answer)}))
-    const content = format === 'json' ? JSON.stringify({questions:rows}, null, 2)
-      : '\ufeff' + [['number','statement','type','options','gabarito'], ...rows.map(q => [q.number,q.statement,q.type,q.options.join(' | '),q.gabarito])].map(row => row.map(cell).join(';')).join('\r\n')
-    const url = URL.createObjectURL(new Blob([content], {type:format === 'json' ? 'application/json' : 'text/csv;charset=utf-8'}))
+    const rows = selectedForReview.map(q => ({ number: Number(q.number), statement: q.statement, type: q.type, options: q.type === 'DISCURSIVA' ? [] : q.alternatives, answer_index: q.type === 'DISCURSIVA' ? null : q.answer, gabarito: q.type === 'DISCURSIVA' || q.answer === null ? null : String.fromCharCode(65 + q.answer) }))
+    const content = format === 'json' ? JSON.stringify({ questions: rows }, null, 2)
+      : '\ufeff' + [['number', 'statement', 'type', 'options', 'gabarito'], ...rows.map(q => [q.number, q.statement, q.type, q.options.join(' | '), q.gabarito])].map(row => row.map(cell).join(';')).join('\r\n')
+    const url = URL.createObjectURL(new Blob([content], { type: format === 'json' ? 'application/json' : 'text/csv;charset=utf-8' }))
     const link = document.createElement('a'); link.href = url; link.download = `mentary-questoes.${format}`; link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
@@ -494,6 +501,7 @@ function App() {
             {ocrInfo && <p className="review-note">{ocrInfo}</p>}
             {savedQuestions.length > 0 && (!questions.length || !savedNoticeDismissed) && <div className="saved-lot"><span>{savedQuestions.length} questão(ões) guardada(s) neste navegador.</span><button type="button" className="alternative-add" disabled={extracting} onClick={restoreSaved}>Abrir lote salvo</button></div>}
             {extractionMessage && <p className={`extraction-message${extractionComplete ? ' extraction-success' : ''}`}>{extractionMessage}</p>}
+
             {deletedQuestion && (
               <div className="delete-notice" role="status">
                 <span>Questão {deletedQuestion.question.number} excluída.</span>
@@ -512,6 +520,7 @@ function App() {
                     <span key={saveFeedback} aria-live="polite">{saveFeedback ? '✓ Seleção salva' : `Salvar selecionadas (${selectedQuestions.length})`}</span>
                   </button>
                 </motion.div>
+
                 {questionsWithoutAnswer.length > 0 && <p id="answer-required" className="question-warning" role="status">
                   Salvamento bloqueado: informe o gabarito da(s) questão(ões) {questionsWithoutAnswer.map(q => q.number).join(', ')}. Clique no lápis para editar ou desmarque as que não deseja salvar.
                 </p>}
@@ -564,6 +573,7 @@ function App() {
                           onChange={(event) => updateQuestion(question.id, { statement: event.target.value })}
                           rows={2}
                         />
+
                         <div className="question-settings">
                           <div className="answer-field">
                             <label className="field-label" htmlFor={`type-${question.id}`}>Tipo de questão</label>
@@ -581,107 +591,55 @@ function App() {
                               {question.alternatives.length === 0 && <small>Adicione alternativas para informar o gabarito.</small>}
                             </div>
                           )}
-                        <div className="question-image-editor">
-                          <span className="field-label">Imagem de apoio</span>
-                          <div className="question-image-actions">
-                            <label className="alternative-add image-upload-control" htmlFor={`image-${question.id}`}>
-                              {question.image ? 'Trocar imagem' : 'Adicionar imagem'}
-                              <input
-                                id={`image-${question.id}`}
-                                className="sr-only"
-                                type="file"
-                                accept="image/png,image/jpeg,image/webp,image/gif"
-                                onChange={(event) => {
-                                  const input = event.currentTarget
-                                  const image = input.files?.[0]
-                                  input.value = ''
-                                  updateQuestionImage(question.id, image)
-                                }}
-                              />
-                            </label>
-                            {question.image && (
-                              <button
-                                type="button"
-                                className="alternative-add"
-                                onClick={() => updateQuestion(question.id, { image: undefined })}
-                              >
-                                Remover imagem enviada
-                              </button>
-                            )}
-                          </div>
-                          {question.image && (
-                            <img
-                              className="question-image-preview"
-                              src={question.image}
-                              alt={`Imagem de apoio da questão ${question.number}`}
-                            />
-                          )}
-                        </div>
-                        <div className="answer-field">
-                          <label className="field-label" htmlFor={`type-${question.id}`}>Tipo de questão</label>
-                          <select id={`type-${question.id}`} value={question.type} onChange={event => updateQuestion(question.id, { type: event.target.value as ExtractedQuestion['type'], answer: null, warnings: [] })}>
-                            <option value="MULTIPLA ESCOLHA">Múltipla escolha</option>
-                            <option value="DISCURSIVA">Discursiva (resposta escrita)</option>
-                          </select>
                         </div>
                         {question.type === 'DISCURSIVA' && <p className="review-note">Resposta escrita. Não exige alternativas nem gabarito de múltipla escolha. Se as alternativas não foram reconhecidas, altere o tipo e adicione-as manualmente.</p>}
                         {question.type === 'MULTIPLA ESCOLHA' && <>
-                        <div className="answer-field">
-                          <label className="field-label" htmlFor={`answer-${question.id}`}>Gabarito</label>
-                          <select id={`answer-${question.id}`} value={question.answer ?? ''}
-                            disabled={question.alternatives.length === 0}
-                            onChange={(event) => updateQuestion(question.id, { answer: event.target.value === '' ? null : Number(event.target.value) })}>
-                            <option value="">Não informado</option>
-                            {question.alternatives.map((_, index) => (
-                              <option key={index} value={index}>Alternativa {String.fromCharCode(65 + index)}</option>
-                            ))}
-                          </select>
-                          {question.alternatives.length === 0 && <small>Adicione alternativas para informar o gabarito.</small>}
-                        </div>
-                        {question.alternatives.length === 0 && <button className="alternative-add" type="button" onClick={() => addAlternative(question.id)}>+ Adicionar alternativa</button>}
-                        {question.alternatives.length > 0 && (
-                          <fieldset className="alternatives-edit">
-                            <legend>Alternativas</legend>
-                            <p className="alternative-edit-hint">Mínimo de 2 caracteres por alternativa. Campos vazios ou mais curtos serão descartados ao confirmar.</p>
-                            {question.alternatives.map((alternative, alternativeIndex) => (
-                              <label key={`${question.id}-${alternativeIndex}`} className={`alternative-field ${question.answer === alternativeIndex ? 'correct-alternative-edit' : ''}`}>
-                                <span>{String.fromCharCode(65 + alternativeIndex)}</span>
-                                <input
-                                  value={alternative}
-                                  onChange={(event) => updateAlternative(question.id, alternativeIndex, event.target.value)}
-                                />
-                                <button
-                                  className="alternative-remove"
-                                  type="button"
-                                  onClick={() => removeAlternative(question.id, alternativeIndex)}
-                                  aria-label={`Excluir alternativa ${String.fromCharCode(65 + alternativeIndex)}`}
-                                  title="Excluir alternativa"
-                                >
-                                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6" /></svg>
-                                </button>
-                              </label>
-                            ))}
-                          </fieldset>
-                        )}
-                        <div className="alternative-add-row">
-                          <input
-                            value={alternativeDrafts[question.id] ?? ''}
-                            aria-label={`Nova alternativa da questão ${question.number}`}
-                            placeholder="Digite o texto da nova alternativa"
-                            onChange={(event) => setAlternativeDrafts((current) => ({
-                              ...current,
-                              [question.id]: event.target.value,
-                            }))}
-                          />
-                          <button
-                            className="alternative-add"
-                            type="button"
-                            disabled={!(alternativeDrafts[question.id] ?? '').trim()}
-                            onClick={() => addAlternative(question.id)}
-                          >
-                            + Adicionar alternativa
-                          </button>
-                        </div>
+                          {question.alternatives.length > 0 && (
+                            <fieldset className="alternatives-edit">
+                              <legend>Alternativas</legend>
+                              <p className="alternative-edit-hint">Mínimo de 2 caracteres por alternativa. Campos vazios ou mais curtos serão descartados ao confirmar.</p>
+                              {question.alternatives.map((alternative, alternativeIndex) => (
+                                <label key={`${question.id}-${alternativeIndex}`} className={`alternative-field ${question.answer === alternativeIndex ? 'correct-alternative-edit' : ''}`}>
+                                  <span>{String.fromCharCode(65 + alternativeIndex)}</span>
+                                  <input
+                                    value={alternative}
+                                    aria-label={`Alternativa ${String.fromCharCode(65 + alternativeIndex)}`}
+                                    placeholder="Digite a alternativa (mín. 2 caracteres)"
+                                    minLength={2}
+                                    onChange={(event) => updateAlternative(question.id, alternativeIndex, event.target.value)}
+                                  />
+                                  <button
+                                    className="alternative-remove"
+                                    type="button"
+                                    onClick={() => removeAlternative(question.id, alternativeIndex)}
+                                    aria-label={`Excluir alternativa ${String.fromCharCode(65 + alternativeIndex)}`}
+                                    title="Excluir alternativa"
+                                  >
+                                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6" /></svg>
+                                  </button>
+                                </label>
+                              ))}
+                            </fieldset>
+                          )}
+                          <div className="alternative-add-row">
+                            <input
+                              value={alternativeDrafts[question.id] ?? ''}
+                              aria-label={`Nova alternativa da questão ${question.number}`}
+                              placeholder="Digite o texto da nova alternativa"
+                              onChange={(event) => setAlternativeDrafts((current) => ({
+                                ...current,
+                                [question.id]: event.target.value,
+                              }))}
+                            />
+                            <button
+                              className="alternative-add"
+                              type="button"
+                              disabled={!(alternativeDrafts[question.id] ?? '').trim()}
+                              onClick={() => addAlternative(question.id)}
+                            >
+                              + Adicionar alternativa
+                            </button>
+                          </div>
                         </>}
                       </div>
                     ) : (
@@ -734,106 +692,106 @@ function App() {
           </section>
         ) : (
           <>
-        <motion.section {...reveal()} className="welcome">
-          <div>
-            <p className="eyebrow">PAINEL EDUCACIONAL</p>
-            <h1>Olá, Reginaldo!</h1>
-            <p className="subtitle">
-              Acompanhe os resultados da sua rede e transforme dados em decisões pedagógicas.
-            </p>
-          </div>
-          <button className="primary-button" type="button" onClick={() => setScreen('extraction')}>
-            + Novo material
-          </button>
-        </motion.section>
-
-        <section className="metrics" aria-label="Resumo da rede">
-          <motion.article {...reveal()} className="metric-card">
-            <span className="metric-icon purple"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 21h18M5 21V8l7-5 7 5v13M9 21v-6h6v6M9 9h.01M15 9h.01M9 12h.01M15 12h.01" /></svg></span>
-            <div>
-              <p>Escolas acompanhadas</p>
-              <AnimatedMetric value={12} />
-              <small>+2 este mês</small>
-            </div>
-          </motion.article>
-          <motion.article {...reveal(0.05)} className="metric-card">
-            <span className="metric-icon blue"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 4H5v17h14V4h-4M9 3h6v4H9zM8 12l2 2 5-5M8 18h8" /></svg></span>
-            <div>
-              <p>Avaliações aplicadas</p>
-              <AnimatedMetric value={48} />
-              <small>+8 este mês</small>
-            </div>
-          </motion.article>
-          <motion.article {...reveal(0.1)} className="metric-card">
-            <span className="metric-icon green"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 20V4M4 20h17M8 16v-4M13 16V8M18 16V5" /></svg></span>
-            <div>
-              <p>Média da rede</p>
-              <AnimatedMetric value={72.4} decimals={1} suffix="%" />
-              <small className="positive">+4,2% vs. período anterior</small>
-            </div>
-          </motion.article>
-          <motion.article {...reveal(0.15)} className="metric-card">
-            <span className="metric-icon orange"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m12 3 10 18H2L12 3ZM12 9v5M12 17h.01" /></svg></span>
-            <div>
-              <p>Descritores críticos</p>
-              <AnimatedMetric value={7} digits={2} />
-              <small className="warning">Requer atenção</small>
-            </div>
-          </motion.article>
-        </section>
-
-        <section className="dashboard-grid">
-          <motion.article {...reveal()} className="panel performance-panel">
-            <div className="panel-heading">
+            <motion.section {...reveal()} className="welcome">
               <div>
-                <h2>Desempenho da rede</h2>
-                <p>Média geral por período</p>
+                <p className="eyebrow">PAINEL EDUCACIONAL</p>
+                <h1>Olá, Reginaldo!</h1>
+                <p className="subtitle">
+                  Acompanhe os resultados da sua rede e transforme dados em decisões pedagógicas.
+                </p>
               </div>
-              <select aria-label="Período do desempenho" defaultValue="semestre">
-                <option value="semestre">Último semestre</option>
-                <option value="ano">Último ano</option>
-              </select>
-            </div>
-            <div className="chart" aria-label="Gráfico de desempenho crescente">
-              <div className="chart-lines">
-                <span>80%</span><span>60%</span><span>40%</span><span>20%</span>
-              </div>
-              <div className="bars">
-                {[52, 58, 55, 66, 70, 76].map((height, index) => (
-                  <div className="bar-column" key={index}>
-                    <motion.div className="bar" style={{ height: `${height}%`, transformOrigin: 'bottom' }}
-                      initial={reduceMotion ? false : { scaleY: 0 }}
-                      whileInView={{ scaleY: 1 }} viewport={{ once: true }}
-                      transition={{ duration: reduceMotion ? 0 : 0.85, delay: reduceMotion ? 0 : index * 0.08, ease: [0.22, 1, 0.36, 1] }} />
-                    <span>{['Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out'][index]}</span>
+              <button className="primary-button" type="button" onClick={() => setScreen('extraction')}>
+                + Novo material
+              </button>
+            </motion.section>
+
+            <section className="metrics" aria-label="Resumo da rede">
+              <motion.article {...reveal()} className="metric-card">
+                <span className="metric-icon purple"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 21h18M5 21V8l7-5 7 5v13M9 21v-6h6v6M9 9h.01M15 9h.01M9 12h.01M15 12h.01" /></svg></span>
+                <div>
+                  <p>Escolas acompanhadas</p>
+                  <AnimatedMetric value={12} />
+                  <small>+2 este mês</small>
+                </div>
+              </motion.article>
+              <motion.article {...reveal(0.05)} className="metric-card">
+                <span className="metric-icon blue"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 4H5v17h14V4h-4M9 3h6v4H9zM8 12l2 2 5-5M8 18h8" /></svg></span>
+                <div>
+                  <p>Avaliações aplicadas</p>
+                  <AnimatedMetric value={48} />
+                  <small>+8 este mês</small>
+                </div>
+              </motion.article>
+              <motion.article {...reveal(0.1)} className="metric-card">
+                <span className="metric-icon green"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 20V4M4 20h17M8 16v-4M13 16V8M18 16V5" /></svg></span>
+                <div>
+                  <p>Média da rede</p>
+                  <AnimatedMetric value={72.4} decimals={1} suffix="%" />
+                  <small className="positive">+4,2% vs. período anterior</small>
+                </div>
+              </motion.article>
+              <motion.article {...reveal(0.15)} className="metric-card">
+                <span className="metric-icon orange"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m12 3 10 18H2L12 3ZM12 9v5M12 17h.01" /></svg></span>
+                <div>
+                  <p>Descritores críticos</p>
+                  <AnimatedMetric value={7} digits={2} />
+                  <small className="warning">Requer atenção</small>
+                </div>
+              </motion.article>
+            </section>
+
+            <section className="dashboard-grid">
+              <motion.article {...reveal()} className="panel performance-panel">
+                <div className="panel-heading">
+                  <div>
+                    <h2>Desempenho da rede</h2>
+                    <p>Média geral por período</p>
                   </div>
-                ))}
-              </div>
-            </div>
-          </motion.article>
+                  <select aria-label="Período do desempenho" defaultValue="semestre">
+                    <option value="semestre">Último semestre</option>
+                    <option value="ano">Último ano</option>
+                  </select>
+                </div>
+                <div className="chart" aria-label="Gráfico de desempenho crescente">
+                  <div className="chart-lines">
+                    <span>80%</span><span>60%</span><span>40%</span><span>20%</span>
+                  </div>
+                  <div className="bars">
+                    {[52, 58, 55, 66, 70, 76].map((height, index) => (
+                      <div className="bar-column" key={index}>
+                        <motion.div className="bar" style={{ height: `${height}%`, transformOrigin: 'bottom' }}
+                          initial={reduceMotion ? false : { scaleY: 0 }}
+                          whileInView={{ scaleY: 1 }} viewport={{ once: true }}
+                          transition={{ duration: reduceMotion ? 0 : 0.85, delay: reduceMotion ? 0 : index * 0.08, ease: [0.22, 1, 0.36, 1] }} />
+                        <span>{['Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out'][index]}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </motion.article>
 
-          <motion.article {...reveal(0.06)} className="panel activity-panel">
-            <div className="panel-heading">
-              <div>
-                <h2>Atividade recente</h2>
-                <p>Últimas atualizações da plataforma</p>
-              </div>
-              <button className="text-button" type="button">Ver tudo</button>
-            </div>
-            <ul className="activity-list">
-              <motion.li {...reveal(0.1)}><span className="activity-dot green-dot" /><div><strong>Simulado concluído</strong><small>Escola Horizonte · há 2 horas</small></div></motion.li>
-              <motion.li {...reveal(0.1)}><span className="activity-dot purple-dot" /><div><strong>Novo material processado</strong><small>12 questões extraídas · ontem</small></div></motion.li>
-              <motion.li {...reveal(0.1)}><span className="activity-dot orange-dot" /><div><strong>Alerta de desempenho</strong><small>Descritor EF07MA05 · ontem</small></div></motion.li>
-            </ul>
-          </motion.article>
-        </section>
+              <motion.article {...reveal(0.06)} className="panel activity-panel">
+                <div className="panel-heading">
+                  <div>
+                    <h2>Atividade recente</h2>
+                    <p>Últimas atualizações da plataforma</p>
+                  </div>
+                  <button className="text-button" type="button">Ver tudo</button>
+                </div>
+                <ul className="activity-list">
+                  <motion.li {...reveal(0.1)}><span className="activity-dot green-dot" /><div><strong>Simulado concluído</strong><small>Escola Horizonte · há 2 horas</small></div></motion.li>
+                  <motion.li {...reveal(0.1)}><span className="activity-dot purple-dot" /><div><strong>Novo material processado</strong><small>12 questões extraídas · ontem</small></div></motion.li>
+                  <motion.li {...reveal(0.1)}><span className="activity-dot orange-dot" /><div><strong>Alerta de desempenho</strong><small>Descritor EF07MA05 · ontem</small></div></motion.li>
+                </ul>
+              </motion.article>
+            </section>
 
-        <div className={`api-status ${apiStatus}`}>
-          <span />
-          {apiStatus === 'checking' && 'Conectando à API...'}
-          {apiStatus === 'online' && 'API conectada'}
-          {apiStatus === 'offline' && 'API offline - confira o backend'}
-        </div>
+            <div className={`api-status ${apiStatus}`}>
+              <span />
+              {apiStatus === 'checking' && 'Conectando à API...'}
+              {apiStatus === 'online' && 'API conectada'}
+              {apiStatus === 'offline' && 'API offline - confira o backend'}
+            </div>
           </>
         )}
       </main>
