@@ -67,7 +67,6 @@ function App() {
   })
   const [savedNoticeDismissed, setSavedNoticeDismissed] = useState(false)
   useEffect(() => {
-    setSavedNoticeDismissed(false)
     if (!savedQuestions.length) return
     const timer = window.setTimeout(() => setSavedNoticeDismissed(true), 20000)
     return () => window.clearTimeout(timer)
@@ -326,7 +325,8 @@ function App() {
     try {
       localStorage.setItem('mentary-extractor-saved', JSON.stringify(selectedForReview))
       setSavedQuestions(selectedForReview)
-      setSaveFeedback(performance.now())
+      setSavedNoticeDismissed(false)
+      setSaveFeedback(current => current + 1)
       setFileError('')
       setExtractionMessage(`${selectedForReview.length} questão(ões) salva(s) neste navegador. Este salvamento substitui o lote anterior.`)
     } catch { setFileError('Não foi possível salvar no navegador. Exporte o JSON para guardar sua revisão.') }
