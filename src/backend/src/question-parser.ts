@@ -172,7 +172,32 @@ export function parseQuestionText(text: string): ParsedQuestion[] {
     }
     if (warnings.length) q.warnings = warnings;
   }
-  return result;
+      // Filtra conteúdos que não apresentam características de questões.
+  return result.filter((q) => {
+    const statement = q.statement.trim();
+
+    if (!statement) return false;
+
+    const hasQuestionMark = statement.includes('?');
+
+    const hasEducationalCommand =
+      /\b(explique|descreva|calcule|assinale|marque|identifique|justifique|defina|cite|compare|analise|responda|determine|complete|relacione|classifique|demonstre|resolva|indique|escolha|apresente|escreva|discorra|argumente|elabore|enumere|interprete|exemplifique|afirme)\b/i.test(statement);
+
+    const hasExplicitNumber = explicitlyNumbered.has(q);
+
+    const hasAlternatives =
+      q.options.filter((item) => item.trim()).length >= 2;
+
+    return (
+      hasQuestionMark ||
+      hasEducationalCommand ||
+      hasExplicitNumber ||
+      (hasAlternatives && (
+        statement.endsWith(':') ||
+        /\b(afirmar que|correto afirmar|incorreto afirmar|corresponde a|verdadeiro ou falso)\b/i.test(statement)
+      ))
+    );
+  });
 }
 
 function splitInlineOptions(
