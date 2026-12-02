@@ -12,6 +12,9 @@ import {
 const app = express();
 app.use(cors());
 app.use(express.json());
+import { imagesRouter, UPLOADS_DIR } from "./uploads";
+app.use("/uploads", express.static(UPLOADS_DIR)); 
+app.use(imagesRouter);                            
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 },
