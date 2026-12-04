@@ -38,6 +38,8 @@ Na primeira vez demora alguns minutos. Quando aparecerem `API rodando na porta 3
 - Swagger: http://localhost:3000/docs
 - Teste do banco: http://localhost:3000/health/db
 
+Para testar pelo celular na mesma rede ou via ngrok, exponha a porta `5173` (`ngrok http 5173`). O Vite aceita os domínios padrão do ngrok e encaminha as chamadas `/api` para o backend, então não é preciso expor a porta `3000` em um segundo túnel.
+
 ### Extrator de questões (backend)
 
 O endpoint `POST /extract` recebe um arquivo no campo multipart `file` e devolve
