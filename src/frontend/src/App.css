@@ -253,6 +253,60 @@ button:focus-visible, a:focus-visible { outline: 3px solid #d026ec; outline-offs
   border-radius: 5px;
 }
 .question-toolbar svg { flex-shrink: 0; }
+.question-toolbar .classification-trigger {
+  border: 1px solid #b6d7ef;
+  color: #17649a;
+  background: #f3f9ff;
+  font-size: 13px;
+  font-weight: 700;
+}
+.question-toolbar .classification-trigger:hover,
+.question-toolbar .classification-trigger.is-open {
+  border-color: #1689d8;
+  background: #e6f4ff;
+}
+.classification-panel {
+  margin-top: 20px;
+  padding: 16px;
+  border: 1px solid #dce8f2;
+  border-radius: 12px;
+  background: #f8fbff;
+}
+.classification-note {
+  margin: 0 0 14px;
+  color: #66758a;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.classification-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.classification-field {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  color: #53647b;
+  font-size: 12px;
+  font-weight: 700;
+}
+.classification-field input {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 11px;
+  border: 1px solid #cbd9e6;
+  border-radius: 8px;
+  color: #26364b;
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+}
+.classification-field input:focus {
+  outline: 2px solid #b0d8ff;
+  border-color: #008cff;
+}
+.classification-field .animated-select { width: 100%; }
 .question-number {
   background: #008cff;
   color: #fff;
@@ -280,6 +334,7 @@ button:focus-visible, a:focus-visible { outline: 3px solid #d026ec; outline-offs
 @media (max-width: 560px) {
   .questions-result { padding: 20px 14px; border-radius: 18px; }
   .questions-result .question-card { padding: 16px 12px; }
+  .classification-grid { grid-template-columns: 1fr; }
   .question-statement { font-size: 14px; }
   .alternatives li { font-size: 13px; }
   .upload-area { min-height: 300px; padding: 34px 24px; text-align: center; }
@@ -324,7 +379,10 @@ button:focus-visible, a:focus-visible { outline: 3px solid #d026ec; outline-offs
 .alternative-add:disabled { opacity: .5; cursor: not-allowed; }
 .question-image-editor { display: grid; gap: 8px; margin-top: 14px; }
 .question-image-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.image-upload-control { display: inline-flex; cursor: pointer; }
+.image-upload-control { position: relative; display: inline-flex; cursor: pointer; }
+.image-upload-control input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.image-upload-control:focus-within { outline: 2px solid #b0d8ff; outline-offset: 2px; }
+.question-image-item { display: grid; justify-items: start; gap: 8px; }
 .question-image-preview {
   display: block;
   max-width: min(100%, 560px);

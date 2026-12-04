@@ -1,20 +1,25 @@
-import { parseQuestionText, readAnswer } from "./question-parser";
-import { createWorker } from "tesseract.js";
+import { parseQuestionText, readAnswer, type ParsedQuestion } from "./question-parser";
+import { classifyQuestion, type QuestionClassification } from "./classification";
+import { LiteParse, models } from "@llamaindex/liteparse";
 import { PDFParse } from "pdf-parse";
 import * as XLSX from "xlsx";
 import * as mammoth from "mammoth";
+import { saveQuestionImage } from "./uploads";
 
 export type ExtractedQuestion = {
   statement: string;
   options: string[];
   answer?: number | null;
   image?: string;
+  images?: string[];
   warnings?: string[];
   source: {
     page?: number;
     row?: number;
   };
   confidence?: number;
+  questionType?: string;
+  classification: QuestionClassification;
 };
 
 export type ExtractionResult = {
@@ -23,11 +28,13 @@ export type ExtractionResult = {
   format: string;
   text: string;
   questions: ExtractedQuestion[];
+  warnings?: string[];
   ocr?: {
-    engine: "tesseract";
-    confidence: number;
+    engine: "ocria-nano-1";
   };
 };
+
+let ocrParserPromise: Promise<LiteParse> | undefined;
 
 // Extrai um arquivo e escolhe o leitor adequado ao formato recebido.
 export async function extractFile(
@@ -47,17 +54,77 @@ export async function extractFile(
       // PDF escaneado normalmente não possui camada de texto; nesse caso, usa OCR.
       if (text.length >= 20) {
         const result = buildResult(file, "pdf", text);
-        const images = await parser.getImage({
-          imageThreshold: 80,
-          imageDataUrl: true,
-          imageBuffer: false,
-        });
-        const pageInfo = await parser.getInfo({ parsePageInfo: true });
-        attachEmbeddedImages(result.questions, images.pages, pageInfo.pages);
+        const questionPages = [...new Set(result.questions
+          .map((question) => question.source.page)
+          .filter((page): page is number => typeof page === "number"))];
+        let fallbackPages = 0;
+        const unmatchedPages: number[] = [];
+        const unassociatedImagePages: number[] = [];
+
+        for (const pageNumber of questionPages) {
+          try {
+            const imageResult = await parser.getImage({
+              partial: [pageNumber],
+              imageThreshold: 80,
+              imageDataUrl: true,
+              imageBuffer: false,
+            });
+            const page = imageResult.pages.find((item) => item.pageNumber === pageNumber);
+            if (page?.images.length) {
+              const attached = await attachEmbeddedImages(
+                result.questions,
+                page,
+                file.originalname,
+              );
+              if (!attached) unassociatedImagePages.push(pageNumber);
+            }
+          } catch (error) {
+            if (!(error instanceof Error) || !/^Image object img_p\d+_\d+ not found$/.test(error.message)) {
+              throw error;
+            }
+
+            const screenshot = await parser.getScreenshot({
+              partial: [pageNumber],
+              desiredWidth: 800,
+              imageDataUrl: true,
+              imageBuffer: false,
+            });
+            const page = screenshot.pages.find((item) => item.pageNumber === pageNumber);
+            if (!page || !(await attachPageScreenshot(
+              result.questions,
+              pageNumber,
+              page.dataUrl,
+              file.originalname,
+            ))) {
+              unmatchedPages.push(pageNumber);
+            } else {
+              fallbackPages += 1;
+            }
+          }
+        }
+
+        if (fallbackPages) {
+          result.warnings = [
+            ...(result.warnings ?? []),
+            "Algumas imagens foram exibidas como captura da página para preservar as ilustrações do PDF.",
+          ];
+        }
+        if (unmatchedPages.length) {
+          result.warnings = [
+            ...(result.warnings ?? []),
+            `Não foi possível associar automaticamente imagens às questões nas páginas ${unmatchedPages.join(", ")}.`,
+          ];
+        }
+        if (unassociatedImagePages.length) {
+          result.warnings = [
+            ...(result.warnings ?? []),
+            `Há imagens sem associação automática às questões nas páginas ${unassociatedImagePages.join(", ")}.`,
+          ];
+        }
         return result;
       }
 
-      return await extractPdfWithOcr(file, parser);
+      return await extractPdfWithOcr(file);
     } finally {
       await parser.destroy();
     }
@@ -65,11 +132,10 @@ export async function extractFile(
 
   if (["png", "jpg", "jpeg", "webp", "bmp"].includes(extension) ||
       file.mimetype.startsWith("image/")) {
-    // Imagens sao processadas pelo Tesseract com o modelo de português.
-    const ocr = await recognizeImage(file.buffer);
+    const text = await extractOcrText(file.buffer);
     return {
-      ...buildResult(file, "image", `[[PAGE:1]]\n${ocr.text}`),
-      ocr: { engine: "tesseract", confidence: ocr.confidence },
+      ...buildResult(file, "image", text),
+      ocr: { engine: "ocria-nano-1" },
     };
   }
   // Extrai o texto de documentos Word (.docx).
@@ -138,102 +204,161 @@ function buildResult(
     mimetype: file.mimetype,
     format,
     text: cleanedText,
-    questions: rows ? rowsToQuestions(rows) : parseQuestions(cleanedText),
+    questions: (rows ? rowsToQuestions(rows) : parseQuestions(cleanedText)).map((question) => ({
+      ...question,
+      questionType: question.type ?? (question.options.length ? "Múltipla escolha" : "Discursiva"),
+      classification: classifyQuestion(question, cleanedText),
+    })),
   };
 }
 
 // Executa OCR em todas as páginas de um PDF sem camada de texto.
 async function extractPdfWithOcr(
   file: Express.Multer.File,
-  parser: PDFParse,
 ): Promise<ExtractionResult> {
-  const screenshots = await parser.getScreenshot({
-    desiredWidth: 1800,
-    imageDataUrl: false,
-    imageBuffer: true,
-  });
-  const pages: string[] = [];
-  const confidences: number[] = [];
-
-  for (const [index, page] of screenshots.pages.entries()) {
-    const ocr = await recognizeImage(Buffer.from(page.data));
-    pages.push(`[[PAGE:${index + 1}]]\n${ocr.text}`);
-    confidences.push(ocr.confidence);
-  }
-
-  const confidence = confidences.length > 0
-    ? confidences.reduce((sum, value) => sum + value, 0) / confidences.length
-    : 0;
-  const text = pages.join("\n");
-
+  const text = await extractOcrText(file.buffer);
   return {
     ...buildResult(file, "pdf-ocr", text),
-    ocr: { engine: "tesseract", confidence },
+    ocr: { engine: "ocria-nano-1" },
   };
 }
 
-function attachEmbeddedImages(
-  questions: ExtractedQuestion[],
-  pages: Array<{ pageNumber: number; images: Array<{ dataUrl: string; width: number; height: number }> }>,
-  pageInfo: Array<{ pageNumber: number; width: number; height: number }>,
-): void {
-  for (const page of pages) {
-    const dimensions = pageInfo.find((item) => item.pageNumber === page.pageNumber);
-    const images = dimensions
-      ? page.images.filter((image) => !isWholePageImage(image, dimensions))
-      : page.images;
-    const visualQuestions = questions.filter(
-      (question) =>
-        question.source.page === page.pageNumber &&
-        /\b(gr[aá]ficos?|mapas?|figuras?|imagens?|ilustra(?:ç|c)[aã]o(?:s)?|fotografias?|fotos?|desenhos?|esquemas?|diagramas?|charges?|tirinhas?|cartuns?|animais?|c[eé]lulas?)\b/i.test(
-          question.statement,
-        ),
-    );
-    if (visualQuestions.length === 0) continue;
-    if (images.length === 1) {
-      visualQuestions.forEach((question) => {
-        question.image = images[0].dataUrl;
+async function extractOcrText(input: Buffer): Promise<string> {
+  const result = await (await getOcrParser()).parse(input);
+  return result.pages
+    .map((page) => `[[PAGE:${page.pageNum}]]\n${page.text}`)
+    .join("\n");
+}
+
+async function getOcrParser(): Promise<LiteParse> {
+  if (!ocrParserPromise) {
+    ocrParserPromise = models
+      .pull("ocria-nano")
+      .then(() => new LiteParse({
+        ocrEnabled: true,
+        ocrBackend: "ocria-nano",
+        outputFormat: "text",
+      }))
+      .catch((error: unknown) => {
+        ocrParserPromise = undefined;
+        throw error;
       });
-      continue;
-    }
-    if (visualQuestions.length !== images.length) continue;
-
-    visualQuestions.forEach((question, index) => {
-      question.image = images[index].dataUrl;
-    });
   }
+  return ocrParserPromise;
 }
 
-function isWholePageImage(
-  image: { width: number; height: number },
-  page: { width: number; height: number },
-): boolean {
-  const imageRatio = image.width / image.height;
-  const pageRatio = page.width / page.height;
-  const aspectMismatch = Math.min(
-    Math.abs(imageRatio - pageRatio),
-    Math.abs(1 / imageRatio - pageRatio),
+async function attachEmbeddedImages(
+  questions: ExtractedQuestion[],
+  page: { pageNumber: number; images: Array<{ name: string; dataUrl: string; width: number; height: number }> },
+  originalName: string,
+): Promise<boolean> {
+  const images = page.images;
+  const pageQuestions = questions.filter(
+    (question) => question.source.page === page.pageNumber,
   );
-  return aspectMismatch < 0.04 &&
-    image.width >= page.width * 0.7 &&
-    image.height >= page.height * 0.7;
+  const targets = selectImageQuestions(pageQuestions, images.length);
+  if (!targets.length || !images.length) return false;
+
+  const assignments = new Map<ExtractedQuestion, string[]>();
+  const savedUrls = await Promise.all(images.map((image, index) =>
+    persistImageDataUrl(
+      image.dataUrl,
+      `${originalName}-page-${page.pageNumber}-${image.name || index + 1}`,
+    ),
+  ));
+  images.forEach((image, index) => {
+    if (images.length === 1 && targets.length > 1) {
+      for (const target of targets) {
+        assignments.set(target, [savedUrls[index]!]);
+      }
+      return;
+    }
+    const targetIndex = Math.min(targets.length - 1, Math.floor(index * targets.length / images.length));
+    const target = targets[targetIndex]!;
+    const assigned = assignments.get(target) ?? [];
+    assigned.push(savedUrls[index]!);
+    assignments.set(target, assigned);
+  });
+
+  for (const [question, dataUrls] of assignments) {
+    setQuestionImages(question, dataUrls);
+  }
+  return true;
 }
 
-// Executa o motor OCR e devolve o texto junto com a confiança média do resultado.
-async function recognizeImage(
-  image: Buffer,
-): Promise<{ text: string; confidence: number }> {
-  const worker = await createWorker("por");
-  try {
-    const { data } = await worker.recognize(image);
-    return {
-      text: data.text,
-      confidence: data.confidence,
-    };
-  } finally {
-    // Encerra o worker para não deixar processos e memória presos no container.
-    await worker.terminate();
+async function attachPageScreenshot(
+  questions: ExtractedQuestion[],
+  pageNumber: number,
+  dataUrl: string,
+  originalName: string,
+): Promise<boolean> {
+  const pageQuestions = questions.filter(
+    (question) => question.source.page === pageNumber,
+  );
+  const targets = selectImageQuestions(pageQuestions, 1, true);
+  if (!targets.length) return false;
+
+  const imageUrl = await persistImageDataUrl(
+    dataUrl,
+    `${originalName}-page-${pageNumber}-screenshot`,
+  );
+  targets.forEach((question) => setQuestionImages(question, [imageUrl]));
+  return true;
+}
+
+function selectImageQuestions(
+  pageQuestions: ExtractedQuestion[],
+  imageCount: number,
+  sharePageScreenshot = false,
+): ExtractedQuestion[] {
+  const candidates = pageQuestions.flatMap((question, index) => {
+    const text = `${question.statement}\n${question.options.join("\n")}`
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
+    let score = 0;
+    if (/\b(?:grafico|mapa|figura|imagem|imagens|ilustracao|fotografia|foto|desenho|esquema|diagrama|charge|tirinha|cartum|meme|visual|pintura|quadro|celula|inundacao)\w*\b/.test(text)) {
+      score += 4;
+    }
+    if (/\b(?:disponivel em|fonte:)\s*:?\s*(?:https?:\/\/|www\.)/.test(text)) {
+      score += 2;
+    }
+    if (/\boleo sobre tela\b|\bescultura em\b|\bgravura\b/.test(text)) {
+      score += 4;
+    }
+    if (/\b(?:planta|arvore|pessoa|animal|capa)\w*\b/.test(text)) {
+      score += 1;
+    }
+    return score ? [{ question, index, score }] : [];
+  });
+  if (sharePageScreenshot && candidates.length) {
+    return candidates
+      .filter((candidate) => candidate.score >= 3)
+      .map((candidate) => candidate.question);
   }
+  if (!candidates.length) {
+    return pageQuestions.length === imageCount ? pageQuestions : [];
+  }
+
+  const selected = imageCount === 1
+    ? [candidates.reduce((best, candidate) => candidate.score > best.score ? candidate : best)]
+    : candidates
+      .sort((a, b) => b.score - a.score)
+      .slice(0, imageCount);
+  return selected
+    .sort((a, b) => a.index - b.index)
+    .map((candidate) => candidate.question);
+}
+
+async function persistImageDataUrl(dataUrl: string, originalName: string): Promise<string> {
+  const image = dataUrl.match(/^data:(image\/(?:jpeg|png|webp|avif));base64,([A-Za-z0-9+/=]+)$/);
+  if (!image) throw new Error("A imagem extraída do PDF está em um formato inválido.");
+  return saveQuestionImage(Buffer.from(image[2]!, "base64"), image[1]!, originalName);
+}
+
+function setQuestionImages(question: ExtractedQuestion, imageUrls: string[]): void {
+  question.image = imageUrls[0];
+  if (imageUrls.length > 1) question.images = imageUrls.slice(1);
 }
 
 function buildJsonResult(file: Express.Multer.File): ExtractionResult {
@@ -262,20 +387,29 @@ function buildJsonResult(file: Express.Multer.File): ExtractionResult {
     };
   });
 
+  const classifiedQuestions = questions.map((question) => ({
+    ...question,
+    questionType: question.options.length ? "Múltipla escolha" : "Discursiva",
+    classification: classifyQuestion(
+      { ...question, type: question.options.length ? "MULTIPLA ESCOLHA" : "DISCURSIVA" },
+      JSON.stringify(value),
+    ),
+  }));
+
   return {
     filename: file.originalname,
     mimetype: file.mimetype,
     format: "json",
     text: JSON.stringify(value, null, 2),
-    questions,
+    questions: classifiedQuestions,
   };
 }
 
-function parseQuestions(text: string): ExtractedQuestion[] {
+function parseQuestions(text: string): ParsedQuestion[] {
   return parseQuestionText(text);
 }
 
-function rowsToQuestions(rows: Record<string, unknown>[]): ExtractedQuestion[] {
+function rowsToQuestions(rows: Record<string, unknown>[]): ParsedQuestion[] {
   return rows.map((row, index) => ({
     statement: String(
       row.statement ?? row.title ?? row.enunciado ?? row.question ?? "",
@@ -297,12 +431,19 @@ function cleanExtractedText(text: string): string {
       "",
     )
     .split("\n")
-    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .map((line) => line
+      .replace(/(?:ENEM20[2E]4){5,}/gi, " ")
+      .replace(/\s+Questões de \d+\s+a\s+\d+(?:\s*\([^)]*\))?\s*$/i, "")
+      .replace(/[ \t]+/g, " ")
+      .trim())
     .filter((line) => line.length > 0)
     .filter((line) => !/^--\s*\d+\s+of\s+\d+\s*--$/i.test(line))
     .filter((line) => !/^(?:page|página)\s+\d+\s+of\s+\d+$/i.test(line))
     .filter((line) => !/^.{0,120}\b(?:page|página)\s+\d+\s+de\s+\d+\s*$/i.test(line))
     .filter((line) => !/^avaliação de conhecimentos\s*[--]\s*simulado$/i.test(line))
+    .filter((line) => !/^\*[A-Z0-9]{6,20}\*$/.test(line))
+    .filter((line) => !/^Questões de \d+\s+a\s+\d+(?:\s*\([^)]*\))?$/i.test(line))
+    .filter((line) => !/\bDIA\s*[•·]\s*CADERNO\s*\d+.*\b(?:AZUL|VERDE|AMARELO|BRANCO)\b.*\d+\s*$/i.test(line))
     .join("\n")
     .trim();
 }

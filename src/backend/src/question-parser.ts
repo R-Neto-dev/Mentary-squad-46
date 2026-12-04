@@ -20,6 +20,9 @@ export function readAnswer(value: unknown, count: number, zeroBased = false): nu
 
 export function parseQuestionText(text: string): ParsedQuestion[] {
   const result: ParsedQuestion[] = [];
+  const explicitQuestionMarkers = /\bquest[aã]o\s*\d{1,4}\b/i.test(text);
+  const lines = text.split(/\r?\n/);
+  const looseOptionLines = findLooseOptionLines(lines);
   const answerKey = new Map<number, string | null>();
   const candidates = new Map<ParsedQuestion, string[]>();
   const letters = new Map<ParsedQuestion, string[]>();
@@ -55,7 +58,7 @@ export function parseQuestionText(text: string): ParsedQuestion[] {
     }
     atPageStart = false;
   };
-  for (const raw of text.split(/\r?\n/)) {
+  for (const [lineIndex, raw] of lines.entries()) {
     let line = raw.trim();
     if (!line) continue;
     const pageMatch = line.match(/^\[\[PAGE:(\d+)\]\]$/);
@@ -91,6 +94,15 @@ export function parseQuestionText(text: string): ParsedQuestion[] {
       startQuestion(Number(explicitStart[1]), explicitStart[2], true);
       continue;
     }
+    if (current && looseOptionLines.has(lineIndex)) {
+      const looseOption = line.match(/^([A-E])\s+(.+)$/i);
+      if (looseOption) {
+        addOption(current, looseOption[1]!, looseOption[2]!);
+        option = current.options.length - 1;
+        atPageStart = false;
+        continue;
+      }
+    }
     if (current && atPageStart && isSectionHeading(line)) continue;
     if (/^texto para a quest[aã]o\s+\d+\s*:/i.test(line)) continue;
 
@@ -115,8 +127,10 @@ export function parseQuestionText(text: string): ParsedQuestion[] {
         atPageStart = false;
         continue;
       }
-      startQuestion(number, numberedLine[2], false);
-      continue;
+      if (!explicitQuestionMarkers) {
+        startQuestion(number, numberedLine[2], false);
+        continue;
+      }
     }
 
     const inlineOptions = splitInlineOptions(line);
@@ -198,6 +212,31 @@ export function parseQuestionText(text: string): ParsedQuestion[] {
       ))
     );
   });
+}
+
+function findLooseOptionLines(lines: string[]): Set<number> {
+  const optionLines = new Set<number>();
+  const marker = /^([A-E])\s+(.+)$/i;
+  const expected = ["A", "B", "C", "D", "E"];
+
+  for (let start = 0; start < lines.length; start += 1) {
+    if (lines[start]?.trim().match(marker)?.[1]?.toUpperCase() !== "A") continue;
+    const sequence: number[] = [];
+    let nextExpected = 0;
+    for (let index = start; index < lines.length && index <= start + 24; index += 1) {
+      const candidate = lines[index]!.trim();
+      if (/^\[\[PAGE:\d+\]\]$/i.test(candidate) || /^quest[aã]o\s*\d{1,4}\b/i.test(candidate)) break;
+      const match = candidate.match(marker);
+      if (!match) continue;
+      const label = match[1]!.toUpperCase();
+      if (label !== expected[nextExpected]) break;
+      sequence.push(index);
+      nextExpected += 1;
+      if (nextExpected === expected.length) break;
+    }
+    if (sequence.length >= 3) sequence.forEach((index) => optionLines.add(index));
+  }
+  return optionLines;
 }
 
 function splitInlineOptions(

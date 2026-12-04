@@ -7,6 +7,26 @@ import ProfileMenu from './components/ui/profile-menu'
 
 type ApiStatus = 'checking' | 'online' | 'offline'
 type Screen = 'dashboard' | 'extraction'
+type QuestionClassification = {
+  area: string
+  discipline: string
+  questionType: string
+  schoolYear: string
+  theme: string
+  bnccSkill: string
+  descriptor: string
+  difficulty: string
+}
+const defaultClassification = (questionType: string): QuestionClassification => ({
+  area: 'Desconhecida',
+  discipline: 'Desconhecida',
+  questionType,
+  schoolYear: 'Desconhecido',
+  theme: 'Desconhecido',
+  bnccSkill: 'Desconhecida',
+  descriptor: 'Desconhecido',
+  difficulty: 'Desconhecida',
+})
 type ExtractedQuestion = {
   id: string
   number: string
@@ -14,9 +34,11 @@ type ExtractedQuestion = {
   alternatives: string[]
   answer: number | null
   image?: string | undefined
+  images?: string[]
   page?: number
   warnings?: string[]
   type: 'MULTIPLA ESCOLHA' | 'DISCURSIVA'
+  classification: QuestionClassification
 }
 
 const apiUrl = import.meta.env['VITE_API_URL'] ?? 'http://localhost:3000'
@@ -26,6 +48,13 @@ function validAlternatives(question: ExtractedQuestion): ExtractedQuestion {
   const kept = question.alternatives.map((text, index) => ({ text: text.trim(), index })).filter(item => item.text.length >= 2)
   const answer = kept.findIndex(item => item.index === question.answer)
   return { ...question, alternatives: kept.map(item => item.text), answer: answer < 0 ? null : answer }
+}
+
+function getQuestionImages(question: ExtractedQuestion): string[] {
+  return [
+    ...(question.image ? [question.image] : []),
+    ...(question.images ?? []),
+  ]
 }
 
 function AnimatedMetric({ value, decimals = 0, suffix = '', digits = 1 }: { value: number; decimals?: number; suffix?: string; digits?: number }) {
@@ -65,7 +94,14 @@ function App() {
   const [savedQuestions, setSavedQuestions] = useState<ExtractedQuestion[]>(() => {
     try {
       const value: unknown = JSON.parse(localStorage.getItem('mentary-extractor-saved') ?? '[]')
-      return Array.isArray(value) ? value.filter(q => q && typeof q.statement === 'string' && Array.isArray(q.alternatives) && q.alternatives.every((a: unknown) => typeof a === 'string') && typeof q.id === 'string' && (q.answer === null || (Number.isInteger(q.answer) && q.answer >= 0 && q.answer < q.alternatives.length))).map(q => ({ ...q, type: q.alternatives.length ? q.type : 'DISCURSIVA' as const })) : []
+      return Array.isArray(value) ? value.filter(q => q && typeof q.statement === 'string' && Array.isArray(q.alternatives) && q.alternatives.every((a: unknown) => typeof a === 'string') && typeof q.id === 'string' && (q.answer === null || (Number.isInteger(q.answer) && q.answer >= 0 && q.answer < q.alternatives.length))).map(q => ({
+        ...q,
+        type: q.alternatives.length ? q.type : 'DISCURSIVA' as const,
+        classification: {
+          ...defaultClassification(q.alternatives.length ? 'Múltipla escolha' : 'Discursiva'),
+          ...(q.classification && typeof q.classification === 'object' ? q.classification : {}),
+        },
+      })) : []
     } catch { return [] }
   })
   const [savedNoticeDismissed, setSavedNoticeDismissed] = useState(false)
@@ -89,6 +125,7 @@ function App() {
   const [extractionCompleted, setExtractionCompleted] = useState(false)
   const [selectedQuestions, setSelectedQuestions] = useState<string[]>([])
   const [editingQuestions, setEditingQuestions] = useState<string[]>([])
+  const [classificationQuestions, setClassificationQuestions] = useState<string[]>([])
   const [alternativeDrafts, setAlternativeDrafts] = useState<Record<string, string>>({})
 
   const [confirmingQuestions, setConfirmingQuestions] = useState<string[]>([])
@@ -152,6 +189,7 @@ function App() {
     setQuestions([])
     setSelectedQuestions([])
     setEditingQuestions([])
+    setClassificationQuestions([])
     clearFeedbackTimers()
     setConfirmingQuestions([])
     setEditMessages({})
@@ -173,6 +211,7 @@ function App() {
     setQuestions([])
     setSelectedQuestions([])
     setEditingQuestions([])
+    setClassificationQuestions([])
     setAlternativeDrafts({})
     setExtractionMessage('')
     setExtractionCompleted(false)
@@ -209,8 +248,8 @@ function App() {
       const response = await fetch(`${apiUrl}/extract`, { method: 'POST', body: formData, signal: controller.signal })
       const data = await response.json() as {
         message?: string
-        questions?: Array<{ statement: string; options: string[]; answer?: number | null; image?: string; warnings?: string[]; source?: { row?: number; page?: number } }>
-        data?: { ocr?: { confidence: number }; format?: string; text?: string; questions?: Array<{ statement: string; options: string[]; answer?: number | null; image?: string; warnings?: string[]; source?: { row?: number; page?: number } }> }
+        questions?: Array<{ statement: string; options: string[]; answer?: number | null; image?: string; images?: string[]; warnings?: string[]; questionType?: string; classification?: QuestionClassification; source?: { row?: number; page?: number } }>
+        data?: { ocr?: { engine?: string }; warnings?: string[]; format?: string; text?: string; questions?: Array<{ statement: string; options: string[]; answer?: number | null; image?: string; images?: string[]; warnings?: string[]; questionType?: string; classification?: QuestionClassification; source?: { row?: number; page?: number } }> }
       }
       if (!response.ok) throw new Error(data.message ?? 'Falha ao extrair o PDF.')
       const extractedQuestions = (data.data?.questions ?? data.questions ?? []).map((question, index): ExtractedQuestion => ({
@@ -220,9 +259,13 @@ function App() {
         alternatives: question.options,
         answer: typeof question.answer === 'number' && Number.isInteger(question.answer) && question.answer >= 0 && question.answer < question.options.length ? question.answer : null,
         ...(typeof question.image === 'string' ? { image: question.image } : {}),
+        ...(question.images?.length ? { images: question.images } : {}),
         ...(typeof question.source?.page === 'number' ? { page: question.source.page } : {}),
         ...(question.warnings ? { warnings: question.warnings } : {}),
         type: question.options.length ? 'MULTIPLA ESCOLHA' : 'DISCURSIVA',
+        classification: question.classification ?? {
+          ...defaultClassification(question.questionType ?? (question.options.length ? 'Múltipla escolha' : 'Discursiva')),
+        },
       }))
       clearInterval(progressTimer)
       setExtractionProgress(100)
@@ -232,8 +275,11 @@ function App() {
       setQuestions(extractedQuestions)
       setSelectedQuestions(extractedQuestions.map((question) => question.id))
       setExtractionCompleted(true)
-      setExtractionMessage(extractedQuestions.length ? `${extractedQuestions.length} questão(ões) extraída(s). Revise antes de salvar.` : 'Nenhuma questão numerada foi identificada. Confira se há enunciados e alternativas legíveis no arquivo.')
-      if (data.data?.ocr) setOcrInfo(`Leitura por OCR · confiança média: ${Math.round(data.data.ocr.confidence)}%. Revise principalmente números, símbolos e gabaritos.`)
+      const extractionWarnings = data.data?.warnings?.join(' ')
+      setExtractionMessage(
+        `${extractedQuestions.length ? `${extractedQuestions.length} questão(ões) extraída(s). Revise antes de salvar.` : 'Nenhuma questão numerada foi identificada. Confira se há enunciados e alternativas legíveis no arquivo.'}${extractionWarnings ? ` ${extractionWarnings}` : ''}`,
+      )
+      if (data.data?.ocr) setOcrInfo('Leitura por OCR (OCRia-nano-1). Revise principalmente números, símbolos e gabaritos.')
       else setOcrInfo('Leitura direta do texto. Gabaritos só são preenchidos quando identificados explicitamente no arquivo.')
       if (extractedQuestions.length) setResultVersion(version => version + 1)
     } catch (error) {
@@ -258,27 +304,71 @@ function App() {
     )))
   }
 
-  const updateQuestionImage = (questionId: string, file?: File) => {
+  const updateClassification = (
+    id: string,
+    field: keyof QuestionClassification,
+    value: string,
+  ) => {
+    const question = questions.find((item) => item.id === id)
+    if (!question) return
+    updateQuestion(id, {
+      classification: { ...question.classification, [field]: value },
+    })
+  }
+
+  const toggleClassification = (id: string) => {
+    setClassificationQuestions((current) => current.includes(id)
+      ? current.filter((questionId) => questionId !== id)
+      : [...current, id])
+  }
+
+  const updateQuestionImage = async (questionId: string, file?: File, replaceIndex?: number) => {
     if (!file) return
-    if (!file.type.startsWith('image/')) {
-      setFileError('Selecione um arquivo de imagem.')
+    if (!['image/jpeg', 'image/png', 'image/webp', 'image/avif'].includes(file.type)) {
+      setFileError('Selecione uma imagem JPG, PNG, WebP ou AVIF.')
       return
     }
-    if (file.size > 1_500_000) {
-      setFileError('A imagem deve ter no máximo 1,5 MB.')
+    if (file.size > 5 * 1024 * 1024) {
+      setFileError('A imagem deve ter no máximo 5 MB.')
       return
     }
-    const reader = new FileReader()
-    reader.onload = () => {
-      if (typeof reader.result !== 'string') {
-        setFileError('Não foi possível ler a imagem selecionada.')
-        return
+    const formData = new FormData()
+    formData.append('file', file)
+    try {
+      const response = await fetch(`${apiUrl}/images`, { method: 'POST', body: formData })
+      const data = await response.json() as { url?: string; message?: string }
+      const imageUrl = data.url
+      if (!response.ok || !imageUrl) {
+        throw new Error(data.message ?? 'Não foi possível enviar a imagem.')
       }
-      updateQuestion(questionId, { image: reader.result })
+      setQuestions((current) => current.map((question) => {
+        if (question.id !== questionId) return question
+        const images = getQuestionImages(question)
+        const updatedImages = replaceIndex === undefined
+          ? [...images, imageUrl]
+          : images.map((image, index) => index === replaceIndex ? imageUrl : image)
+        return {
+          ...question,
+          image: updatedImages[0],
+          images: updatedImages.slice(1),
+        }
+      }))
       setFileError('')
+    } catch (error) {
+      setFileError(error instanceof Error ? error.message : 'Não foi possível enviar a imagem.')
     }
-    reader.onerror = () => setFileError('Não foi possível ler a imagem selecionada.')
-    reader.readAsDataURL(file)
+  }
+
+  const removeQuestionImage = (questionId: string, imageIndex: number) => {
+    setQuestions((current) => current.map((question) => {
+      if (question.id !== questionId) return question
+      const images = getQuestionImages(question).filter((_, index) => index !== imageIndex)
+      return {
+        ...question,
+        image: images[0],
+        images: images.slice(1),
+      }
+    }))
   }
 
   const updateAlternative = (questionId: string, alternativeIndex: number, value: string) => {
@@ -395,9 +485,9 @@ function App() {
       if (/^[\s]*[=+@-]/.test(text)) text = "'" + text
       return '"' + text.replaceAll('"', '""') + '"'
     }
-    const rows = selectedForReview.map(q => ({ number: Number(q.number), statement: q.statement, type: q.type, options: q.type === 'DISCURSIVA' ? [] : q.alternatives, answer_index: q.type === 'DISCURSIVA' ? null : q.answer, gabarito: q.type === 'DISCURSIVA' || q.answer === null ? null : String.fromCharCode(65 + q.answer) }))
+    const rows = selectedForReview.map(q => ({ number: Number(q.number), statement: q.statement, type: q.type, options: q.type === 'DISCURSIVA' ? [] : q.alternatives, answer_index: q.type === 'DISCURSIVA' ? null : q.answer, gabarito: q.type === 'DISCURSIVA' || q.answer === null ? null : String.fromCharCode(65 + q.answer), image: q.image ?? null, images: q.images ?? [], classification: q.classification }))
     const content = format === 'json' ? JSON.stringify({ questions: rows }, null, 2)
-      : '\ufeff' + [['number', 'statement', 'type', 'options', 'gabarito'], ...rows.map(q => [q.number, q.statement, q.type, q.options.join(' | '), q.gabarito])].map(row => row.map(cell).join(';')).join('\r\n')
+      : '\ufeff' + [['number', 'statement', 'type', 'options', 'gabarito', 'images', 'area', 'discipline', 'school_year', 'theme', 'bncc_skill', 'descriptor', 'difficulty'], ...rows.map(q => [q.number, q.statement, q.type, q.options.join(' | '), q.gabarito, [q.image, ...q.images].filter(Boolean).join(' | '), q.classification.area, q.classification.discipline, q.classification.schoolYear, q.classification.theme, q.classification.bnccSkill, q.classification.descriptor, q.classification.difficulty])].map(row => row.map(cell).join(';')).join('\r\n')
     const url = URL.createObjectURL(new Blob([content], { type: format === 'json' ? 'application/json' : 'text/csv;charset=utf-8' }))
     const link = document.createElement('a'); link.href = url; link.download = `mentary-questoes.${format}`; link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
@@ -555,6 +645,15 @@ function App() {
                         </svg>
                         Editar
                       </button>}
+                      <button
+                        className={`classification-trigger${classificationQuestions.includes(question.id) ? ' is-open' : ''}`}
+                        type="button"
+                        aria-expanded={classificationQuestions.includes(question.id)}
+                        aria-controls={`classification-${question.id}`}
+                        onClick={() => toggleClassification(question.id)}
+                      >
+                        Classificação
+                      </button>
                     </div>
                     {editingQuestions.includes(question.id) ? (
                       <div className="question-editor">
@@ -641,17 +740,64 @@ function App() {
                             </button>
                           </div>
                         </>}
+                        <div className="question-image-editor">
+                          <span className="field-label">Imagem(ns) de apoio</span>
+                          {getQuestionImages(question).map((image, imageIndex) => (
+                            <div className="question-image-item" key={`${question.id}-image-${imageIndex}`}>
+                              <img
+                                className="question-image-preview"
+                                src={image}
+                                alt={`Imagem de apoio ${imageIndex + 1} da questão ${question.number}`}
+                              />
+                              <div className="question-image-actions">
+                                <label className="alternative-add image-upload-control">
+                                  Trocar imagem
+                                  <input
+                                    type="file"
+                                    accept="image/jpeg,image/png,image/webp,image/avif"
+                                    aria-label={`Trocar imagem ${imageIndex + 1} da questão ${question.number}`}
+                                    onChange={(event) => {
+                                      void updateQuestionImage(question.id, event.target.files?.[0], imageIndex)
+                                      event.target.value = ''
+                                    }}
+                                  />
+                                </label>
+                                <button
+                                  className="alternative-add"
+                                  type="button"
+                                  onClick={() => removeQuestionImage(question.id, imageIndex)}
+                                >
+                                  Remover imagem
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                          <label className="alternative-add image-upload-control">
+                            {getQuestionImages(question).length ? 'Adicionar outra imagem' : 'Adicionar imagem'}
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp,image/avif"
+                              aria-label={`Adicionar imagem à questão ${question.number}`}
+                              onChange={(event) => {
+                                void updateQuestionImage(question.id, event.target.files?.[0])
+                                event.target.value = ''
+                              }}
+                            />
+                          </label>
+                          <small>JPG, PNG, WebP ou AVIF • até 5 MB</small>
+                        </div>
                       </div>
                     ) : (
                       <div className="question-preview">
                         <p className="question-statement">{question.statement}</p>
-                        {question.image && (
+                        {getQuestionImages(question).map((image, imageIndex) => (
                           <img
                             className="question-image-preview"
-                            src={question.image}
-                            alt={`Imagem de apoio da questão ${question.number}`}
+                            key={`${question.id}-image-${imageIndex}`}
+                            src={image}
+                            alt={`Imagem de apoio ${imageIndex + 1} da questão ${question.number}`}
                           />
-                        )}
+                        ))}
                         {question.type === 'MULTIPLA ESCOLHA' && question.alternatives.length > 0 && (
                           <ol className="alternatives" type="A">
                             {question.alternatives.map((alternative, index) => (
@@ -665,9 +811,60 @@ function App() {
                         )}
                       </div>
                     )}
+                    {classificationQuestions.includes(question.id) && (
+                      <section id={`classification-${question.id}`} className="classification-panel" aria-label={`Classificação da questão ${question.number}`}>
+                        <p className="classification-note">Sugestões iniciais por regras locais. Confira e edite antes de salvar; BNCC e descritor só são preenchidos quando aparecem explicitamente no material.</p>
+                        <div className="classification-grid">
+                          {([
+                            ['area', 'Área'],
+                            ['discipline', 'Disciplina'],
+                            ['schoolYear', 'Ano/série'],
+                            ['theme', 'Tema'],
+                            ['bnccSkill', 'BNCC (habilidades)'],
+                            ['descriptor', 'Descritor'],
+                          ] as const).map(([field, label]) => (
+                            <label className="classification-field" key={field}>
+                              {label}
+                              <input
+                                value={question.classification[field]}
+                                onChange={(event) => updateClassification(question.id, field, event.target.value)}
+                                aria-label={`${label} da questão ${question.number}`}
+                              />
+                            </label>
+                          ))}
+                          <label className="classification-field">
+                            Tipo de questão
+                            <AnimatedSelect
+                              id={`classification-type-${question.id}`}
+                              value={question.classification.questionType}
+                              options={[
+                                { value: 'Múltipla escolha', label: 'Múltipla escolha' },
+                                { value: 'Discursiva', label: 'Discursiva' },
+                                { value: 'Verdadeiro ou falso', label: 'Verdadeiro ou falso' },
+                                { value: 'Desconhecido', label: 'Desconhecido' },
+                              ]}
+                              onChange={(value) => updateClassification(question.id, 'questionType', value)}
+                            />
+                          </label>
+                          <label className="classification-field">
+                            Dificuldade
+                            <AnimatedSelect
+                              id={`classification-difficulty-${question.id}`}
+                              value={question.classification.difficulty}
+                              options={[
+                                { value: 'Fácil', label: 'Fácil' },
+                                { value: 'Média', label: 'Média' },
+                                { value: 'Difícil', label: 'Difícil' },
+                                { value: 'Desconhecida', label: 'Desconhecida' },
+                              ]}
+                              onChange={(value) => updateClassification(question.id, 'difficulty', value)}
+                            />
+                          </label>
+                        </div>
+                      </section>
+                    )}
                     {editMessages[question.id] && <p className="question-edit-message" role="status"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7v.1" /></svg><span>{editMessages[question.id]}</span></p>}
                     {editingQuestions.includes(question.id) && <div className="question-confirm-footer">
-                      {question.type === 'MULTIPLA ESCOLHA' && <button className="alternative-add" type="button" onClick={() => addAlternative(question.id)}>+ Adicionar alternativa</button>}
                       <button type="button" className="confirm-question-button" disabled={confirmingQuestions.includes(question.id)} onClick={() => confirmQuestion(question.id)}>
                         Confirmar
                         {confirmingQuestions.includes(question.id) && <svg className="confirmation-tick" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>}

@@ -53,11 +53,19 @@ curl.exe -X POST -F "file=@questoes.pdf" http://localhost:3000/extract
 O endpoint não grava nem aprova questões: ele apenas prepara a prévia para a
 revisão humana e para as próximas etapas do extrator.
 
-Para imagens e PDFs escaneados, o backend usa o Tesseract com o modelo de
-português (`por`) dentro do próprio container. Esse é um modelo de OCR
-treinado, executado localmente, portanto não exige chave de API nem envia o
-documento para um serviço externo. Quando o OCR é usado, a resposta inclui
-`data.ocr.confidence` e o formato `image` ou `pdf-ocr`.
+Para imagens e PDFs escaneados, o backend usa o OCRia-nano-1 via LiteParse,
+executado localmente na CPU. Na primeira extração, o LiteParse baixa os modelos
+(cerca de 60–75 MB); depois eles ficam em cache. O documento não é enviado a um
+serviço externo. Quando o OCR é usado, a resposta identifica
+`data.ocr.engine` como `ocria-nano-1` e mantém o formato `image` ou `pdf-ocr`.
+Os pesos do OCRia-nano-1 têm licença própria, voltada a uso pessoal e pesquisa;
+consulte a licença antes de distribuir ou usar comercialmente.
+
+As questões extraídas recebem sugestões iniciais de classificação por regras
+locais. Área, disciplina, tema e dificuldade são inferidos pelo texto; ano/série
+usa informações explícitas do material. BNCC e descritor ficam como desconhecidos
+se seus códigos não forem identificados, e o professor pode revisar e editar os
+campos antes de salvar ou exportar.
 
 ### Descer os containers
 
