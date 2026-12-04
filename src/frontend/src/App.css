@@ -217,7 +217,7 @@ button:focus-visible, a:focus-visible { outline: 3px solid #d026ec; outline-offs
 .questions-result > .review-note { color: #66758a; }
 .questions-result .review-tools { gap: 8px; }
 .questions-result .alternative-add { margin-top: 0; border-style: solid; background: #fff; }
-.questions-result .question-card {
+.questions-result .question-card, .library-saved-card.question-card {
   margin: 20px 0 0;
   padding: 22px;
   border: 1px solid #dce2eb;
@@ -333,7 +333,7 @@ button:focus-visible, a:focus-visible { outline: 3px solid #d026ec; outline-offs
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (max-width: 560px) {
   .questions-result { padding: 20px 14px; border-radius: 18px; }
-  .questions-result .question-card { padding: 16px 12px; }
+  .questions-result .question-card, .library-saved-card.question-card { padding: 16px 12px; }
   .classification-grid { grid-template-columns: 1fr; }
   .question-statement { font-size: 14px; }
   .alternatives li { font-size: 13px; }

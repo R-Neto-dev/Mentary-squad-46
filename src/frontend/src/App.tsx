@@ -1,3 +1,7 @@
+import { QuestionLibrary, readLibrary, type LibraryData } from './components/ui/question-library'
+import { QuestionPreview, QuestionInfo, getQuestionImages } from './components/ui/question-preview'
+import { ClassificationModal } from './components/ui/classification-modal'
+import { CameraCapture } from './components/ui/camera-capture'
 import { useEffect, useRef, useState } from 'react'
 import { animate, motion, useInView, useReducedMotion } from 'motion/react'
 import './App.css'
@@ -6,7 +10,7 @@ import './components/ui/cartoon-button.css'
 import ProfileMenu from './components/ui/profile-menu'
 
 type ApiStatus = 'checking' | 'online' | 'offline'
-type Screen = 'dashboard' | 'extraction'
+type Screen = 'dashboard' | 'extraction' | 'library' | 'history'
 type QuestionClassification = {
   area: string
   discipline: string
@@ -17,17 +21,44 @@ type QuestionClassification = {
   descriptor: string
   difficulty: string
 }
+const classificationLimits = {
+  area: { label: 'Área', max: 50 },
+  discipline: { label: 'Disciplina', max: 50 },
+  schoolYear: { label: 'Ano/série', max: 30 },
+  theme: { label: 'Tema', max: 120 },
+  bnccSkill: { label: 'BNCC', max: 10 },
+  descriptor: { label: 'Descritor', max: 50 },
+}
+const classificationErrors = (classification: QuestionClassification) =>
+  Object.entries(classificationLimits).flatMap(([field, rule]) =>
+    classification[field as keyof QuestionClassification].trim().length > rule.max
+      ? [`Ajuste o campo ${rule.label}: use no máximo ${rule.max} caracteres.`]
+      : [])
+const isClassificationComplete = (classification: QuestionClassification) =>
+  classificationErrors(classification).length === 0 &&
+  Object.values(classification).every(value => value.replace(/\s/g, '').length >= 2 && !/^desconhecid[oa]$/i.test(value.trim())) &&
+  ['Fácil', 'Média', 'Difícil'].includes(classification.difficulty) &&
+  ['Múltipla escolha', 'Discursiva', 'Verdadeiro ou falso'].includes(classification.questionType)
+
 const defaultClassification = (questionType: string): QuestionClassification => ({
-  area: 'Desconhecida',
-  discipline: 'Desconhecida',
+  area: '',
+  discipline: '',
   questionType,
-  schoolYear: 'Desconhecido',
-  theme: 'Desconhecido',
-  bnccSkill: 'Desconhecida',
-  descriptor: 'Desconhecido',
-  difficulty: 'Desconhecida',
+  schoolYear: '',
+  theme: '',
+  bnccSkill: '',
+  descriptor: '',
+  difficulty: '',
 })
-type ExtractedQuestion = {
+function normalizeClassification(value: Partial<QuestionClassification> | undefined, questionType: string): QuestionClassification {
+  const result = { ...defaultClassification(questionType), ...value }
+  for (const field of Object.keys(result) as (keyof QuestionClassification)[]) {
+    if (typeof result[field] !== 'string' || /^desconhecid[oa]$/i.test(result[field].trim())) result[field] = ''
+  }
+  if (!result.questionType) result.questionType = questionType
+  return result
+}
+export type ExtractedQuestion = {
   id: string
   number: string
   statement: string
@@ -39,6 +70,7 @@ type ExtractedQuestion = {
   warnings?: string[]
   type: 'MULTIPLA ESCOLHA' | 'DISCURSIVA'
   classification: QuestionClassification
+  classificationConfirmed?: boolean
 }
 
 const apiUrl = import.meta.env['VITE_API_URL'] ?? 'http://localhost:3000'
@@ -50,12 +82,7 @@ function validAlternatives(question: ExtractedQuestion): ExtractedQuestion {
   return { ...question, alternatives: kept.map(item => item.text), answer: answer < 0 ? null : answer }
 }
 
-function getQuestionImages(question: ExtractedQuestion): string[] {
-  return [
-    ...(question.image ? [question.image] : []),
-    ...(question.images ?? []),
-  ]
-}
+
 
 function AnimatedMetric({ value, decimals = 0, suffix = '', digits = 1 }: { value: number; decimals?: number; suffix?: string; digits?: number }) {
   const ref = useRef<HTMLElement>(null)
@@ -97,22 +124,36 @@ function App() {
       return Array.isArray(value) ? value.filter(q => q && typeof q.statement === 'string' && Array.isArray(q.alternatives) && q.alternatives.every((a: unknown) => typeof a === 'string') && typeof q.id === 'string' && (q.answer === null || (Number.isInteger(q.answer) && q.answer >= 0 && q.answer < q.alternatives.length))).map(q => ({
         ...q,
         type: q.alternatives.length ? q.type : 'DISCURSIVA' as const,
-        classification: {
-          ...defaultClassification(q.alternatives.length ? 'Múltipla escolha' : 'Discursiva'),
-          ...(q.classification && typeof q.classification === 'object' ? q.classification : {}),
-        },
+        classification: normalizeClassification(q.classification, q.alternatives.length ? 'Múltipla escolha' : 'Discursiva'),
       })) : []
     } catch { return [] }
   })
+  const [library, setLibrary] = useState<LibraryData>(() => readLibrary(savedQuestions))
+  const [cameraOpen, setCameraOpen] = useState(false)
   const [savedNoticeDismissed, setSavedNoticeDismissed] = useState(false)
+  const [saveMessage, setSaveMessage] = useState('')
+  const [savedNoticeVersion, setSavedNoticeVersion] = useState(0)
+  const savedNoticeRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!savedNoticeVersion) return
+    savedNoticeRef.current?.scrollIntoView({
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+      block: 'start',
+    })
+  }, [savedNoticeVersion])
   useEffect(() => {
     if (!savedQuestions.length) return
-    const timer = window.setTimeout(() => setSavedNoticeDismissed(true), 20000)
+    const timer = window.setTimeout(() => {
+      setSavedNoticeDismissed(true)
+      setSaveMessage('')
+    }, 40000)
     return () => window.clearTimeout(timer)
-  }, [savedQuestions])
+  }, [savedQuestions, savedNoticeVersion])
   const [apiStatus, setApiStatus] = useState<ApiStatus>('checking')
   const [screen, setScreen] = useState<Screen>('extraction')
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [fileSource, setFileSource] = useState<'file' | 'camera'>('file')
+  const uploadedFile = fileSource === 'file' ? selectedFile : null
   const [fileError, setFileError] = useState('')
   const [extracting, setExtracting] = useState(false)
   const [extractionProgress, setExtractionProgress] = useState(0)
@@ -122,8 +163,8 @@ function App() {
   const feedbackTimers = useRef(new Map<string, ReturnType<typeof setTimeout>[]>())
   const [questions, setQuestions] = useState<ExtractedQuestion[]>([])
   const [extractionMessage, setExtractionMessage] = useState('')
-  const [extractionCompleted, setExtractionCompleted] = useState(false)
   const [selectedQuestions, setSelectedQuestions] = useState<string[]>([])
+  const [classificationSaveAttempts, setClassificationSaveAttempts] = useState<string[]>([])
   const [editingQuestions, setEditingQuestions] = useState<string[]>([])
   const [classificationQuestions, setClassificationQuestions] = useState<string[]>([])
   const [alternativeDrafts, setAlternativeDrafts] = useState<Record<string, string>>({})
@@ -180,14 +221,16 @@ function App() {
     setDeletedQuestion(null)
   }
 
-  const handleFile = (file?: File) => {
+  const handleFile = (file?: File, source: 'file' | 'camera' = 'file') => {
     if (extracting || !file) return
     setSaveFeedback(0)
+    setSaveMessage('')
     setOcrInfo('')
     setDeletedQuestion(null)
     setFileError('')
     setQuestions([])
     setSelectedQuestions([])
+    setClassificationSaveAttempts([])
     setEditingQuestions([])
     setClassificationQuestions([])
     clearFeedbackTimers()
@@ -210,16 +253,16 @@ function App() {
     setDeletedQuestion(null)
     setQuestions([])
     setSelectedQuestions([])
+    setClassificationSaveAttempts([])
     setEditingQuestions([])
     setClassificationQuestions([])
     setAlternativeDrafts({})
     setExtractionMessage('')
-    setExtractionCompleted(false)
     setSelectedFile(file)
+    setFileSource(source)
     setFileSelectionVersion((version) => version + 1)
   }
 
-  const startNewExtraction = () => fileInputRef.current?.click()
 
   const extractQuestions = async () => {
     if (!selectedFile || extracting) return
@@ -241,7 +284,6 @@ function App() {
       setExtractionProgress(Math.min(94, Math.round(94 * (1 - Math.exp(-(performance.now() - started) / 12000)))))
     }, 150)
     setFileError('')
-    setExtractionCompleted(false)
     try {
       const formData = new FormData()
       formData.append('file', selectedFile)
@@ -263,9 +305,7 @@ function App() {
         ...(typeof question.source?.page === 'number' ? { page: question.source.page } : {}),
         ...(question.warnings ? { warnings: question.warnings } : {}),
         type: question.options.length ? 'MULTIPLA ESCOLHA' : 'DISCURSIVA',
-        classification: question.classification ?? {
-          ...defaultClassification(question.questionType ?? (question.options.length ? 'Múltipla escolha' : 'Discursiva')),
-        },
+        classification: normalizeClassification(question.classification, question.options.length ? 'Múltipla escolha' : 'Discursiva'),
       }))
       clearInterval(progressTimer)
       setExtractionProgress(100)
@@ -274,7 +314,6 @@ function App() {
       setExtractionComplete(true)
       setQuestions(extractedQuestions)
       setSelectedQuestions(extractedQuestions.map((question) => question.id))
-      setExtractionCompleted(true)
       const extractionWarnings = data.data?.warnings?.join(' ')
       setExtractionMessage(
         `${extractedQuestions.length ? `${extractedQuestions.length} questão(ões) extraída(s). Revise antes de salvar.` : 'Nenhuma questão numerada foi identificada. Confira se há enunciados e alternativas legíveis no arquivo.'}${extractionWarnings ? ` ${extractionWarnings}` : ''}`,
@@ -313,6 +352,7 @@ function App() {
     if (!question) return
     updateQuestion(id, {
       classification: { ...question.classification, [field]: value },
+      classificationConfirmed: false,
     })
   }
 
@@ -322,8 +362,13 @@ function App() {
       : [...current, id])
   }
 
+  const pendingImageUploads = useRef(new Set<string>())
   const updateQuestionImage = async (questionId: string, file?: File, replaceIndex?: number) => {
     if (!file) return
+    if (pendingImageUploads.current.has(questionId)) {
+      setFileError('Aguarde o envio da imagem anterior.')
+      return
+    }
     if (!['image/jpeg', 'image/png', 'image/webp', 'image/avif'].includes(file.type)) {
       setFileError('Selecione uma imagem JPG, PNG, WebP ou AVIF.')
       return
@@ -334,7 +379,25 @@ function App() {
     }
     const formData = new FormData()
     formData.append('file', file)
+    pendingImageUploads.current.add(questionId)
     try {
+      const question = questions.find(item => item.id === questionId)
+      if (!question) return
+      const digest = async (buffer: ArrayBuffer) => {
+        const hash = await crypto.subtle.digest('SHA-256', buffer)
+        return Array.from(new Uint8Array(hash)).join(',')
+      }
+      const incomingHash = await digest(await file.arrayBuffer())
+      const existingHashes = await Promise.all(getQuestionImages(question).map(async (url, index) => {
+        if (index === replaceIndex) return null
+        const response = await fetch(url)
+        if (!response.ok) throw new Error('Não foi possível conferir as imagens existentes. Tente novamente.')
+        return digest(await response.arrayBuffer())
+      }))
+      if (existingHashes.includes(incomingHash)) {
+        setFileError('Esta imagem já foi adicionada a esta questão. Escolha outra imagem.')
+        return
+      }
       const response = await fetch(`${apiUrl}/images`, { method: 'POST', body: formData })
       const data = await response.json() as { url?: string; message?: string }
       const imageUrl = data.url
@@ -356,6 +419,8 @@ function App() {
       setFileError('')
     } catch (error) {
       setFileError(error instanceof Error ? error.message : 'Não foi possível enviar a imagem.')
+    } finally {
+      pendingImageUploads.current.delete(questionId)
     }
   }
 
@@ -454,32 +519,45 @@ function App() {
   }))
 
   const selectedForReview = displayQuestions.filter(q => selectedQuestions.includes(q.id)).map(validAlternatives)
-  const reviewErrors = (items: ExtractedQuestion[]) => items.flatMap(q => [
+  const classificationReviewErrors = (q: ExtractedQuestion) => [
+    ...classificationErrors(q.classification),
+    ...(!['Fácil', 'Média', 'Difícil'].includes(q.classification.difficulty) ? ['Selecione a dificuldade.'] : []),
+    ...(Object.values(q.classification).some(value => value.replace(/\s/g, '').length < 2) ? ['Preencha todos os campos da classificação com pelo menos 2 caracteres.'] : []),
+    ...(isClassificationComplete(q.classification) && !q.classificationConfirmed ? ['Confirme a classificação desta questão.'] : []),
+  ]
+  const reviewErrors = (items: ExtractedQuestion[], includeClassification = true) => items.flatMap(q => [
+    ...(includeClassification ? classificationReviewErrors(q).map(message => `Questão ${q.number}: ${message}`) : []),
     ...(!q.statement.trim() ? [`Questão ${q.number}: enunciado vazio.`] : []),
     ...(q.type === 'MULTIPLA ESCOLHA' && (q.alternatives.length < 2 || q.alternatives.some(a => !a.trim())) ? [`Questão ${q.number}: preencha pelo menos duas alternativas.`] : []),
     ...(q.type === 'MULTIPLA ESCOLHA' && (q.answer === null || !Number.isInteger(q.answer) || q.answer < 0 || q.answer >= q.alternatives.length) ? [`Questão ${q.number}: informe um gabarito válido antes de salvar ou exportar.`] : []),
   ])
   const questionsWithoutAnswer = selectedForReview.filter(q =>
     q.type === 'MULTIPLA ESCOLHA' && (q.answer === null || !Number.isInteger(q.answer) || q.answer < 0 || q.answer >= q.alternatives.length))
-  const selectedReviewErrors = reviewErrors(selectedForReview)
   const saveSelectedQuestions = () => {
     setSaveFeedback(0)
+    setClassificationSaveAttempts(selectedForReview.map(question => question.id))
     if (!selectedForReview.length) { setFileError('Selecione pelo menos uma questão para salvar.'); return }
     const errors = reviewErrors(selectedForReview)
-    if (errors.length) { setFileError(errors.join(' ')); return }
+    if (errors.length) { setFileError(reviewErrors(selectedForReview, false).join(' ')); return }
     try {
+      const batch = { id: crypto.randomUUID(), savedAt: new Date().toISOString(), source: selectedFile?.name ?? 'Questões revisadas', questions: selectedForReview }
+      const nextLibrary = { batches: [batch, ...library.batches] }
+      localStorage.setItem('mentary-question-library', JSON.stringify(nextLibrary))
+      setLibrary(nextLibrary)
       localStorage.setItem('mentary-extractor-saved', JSON.stringify(selectedForReview))
       setSavedQuestions(selectedForReview)
       setSavedNoticeDismissed(false)
+      setSavedNoticeVersion(version => version + 1)
       setSaveFeedback(current => current + 1)
+      setExtractionMessage('')
       setFileError('')
-      setExtractionMessage(`${selectedForReview.length} questão(ões) salva(s) neste navegador. Este salvamento substitui o lote anterior.`)
+      setSaveMessage(`${selectedForReview.length} questão(ões) salva(s) neste navegador. Adicionadas ao banco de questões e ao histórico.`)
     } catch { setFileError('Não foi possível salvar no navegador. Exporte o JSON para guardar sua revisão.') }
   }
   const exportQuestions = (format: 'json' | 'csv') => {
     if (!selectedForReview.length) return
     const errors = reviewErrors(selectedForReview)
-    if (errors.length) { setFileError(errors.join(' ')); return }
+    if (errors.length) { setFileError(reviewErrors(selectedForReview, false).join(' ')); return }
     const cell = (value: unknown) => {
       let text = String(value ?? '')
       if (/^[\s]*[=+@-]/.test(text)) text = "'" + text
@@ -493,6 +571,7 @@ function App() {
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
   const restoreSaved = () => {
+    setClassificationSaveAttempts([])
     setQuestions(savedQuestions); setSelectedQuestions(savedQuestions.map(q => q.id)); setEditingQuestions([]); setDeletedQuestion(null)
     setFileError(''); setExtractionMessage('Lote salvo carregado para revisão.'); setOcrInfo('')
   }
@@ -527,11 +606,11 @@ function App() {
         <img className="mentary-mascot" src="/capivara.png" alt="Capivara da Mentary com óculos de realidade virtual" width="1280" height="1280" />
       </motion.aside>
       <main className="content">
-        {screen === 'extraction' ? (
+        <nav className="workspace-nav" aria-label="Navegação principal">
+          {([{ id: 'dashboard', label: 'Painel' }, { id: 'extraction', label: 'Extrair questões' }, { id: 'library', label: 'Banco de questões' }, { id: 'history', label: 'Histórico' }] as const).map(item => <button type="button" key={item.id} className={screen === item.id ? 'workspace-tab active' : 'workspace-tab'} aria-current={screen === item.id ? 'page' : undefined} onClick={() => setScreen(item.id)}>{item.label}</button>)}
+        </nav>
+        {screen === 'library' || screen === 'history' ? <QuestionLibrary key={screen} data={library} history={screen === 'history'} onExtract={() => setScreen('extraction')} /> : screen === 'extraction' ? (
           <section className="extraction-screen">
-            <button className="back-button" type="button" onClick={() => setScreen('dashboard')}>
-              ← Voltar para o painel
-            </button>
             <motion.div {...reveal()} className="extraction-heading">
               <div>
                 <p className="eyebrow">CAPACIDADE 1</p>
@@ -545,29 +624,29 @@ function App() {
 
             <motion.div {...reveal(0.08)}
               aria-disabled={extracting}
-              className={`upload-area ${selectedFile ? 'has-file' : ''}`}
+              className={`upload-area ${uploadedFile ? 'has-file' : ''}`}
               onDragOver={(event) => event.preventDefault()}
               onDrop={(event) => {
                 event.preventDefault()
                 handleFile(event.dataTransfer.files[0])
               }}
             >
-              {selectedFile && <span key={fileSelectionVersion} className="upload-success-fill" aria-hidden="true" />}
-              <span className={`upload-icon ${selectedFile ? 'file-type-icon' : ''}`} aria-hidden="true">
-                {selectedFile ? (
+              {uploadedFile && <span key={fileSelectionVersion} className="upload-success-fill" aria-hidden="true" />}
+              <span className={`upload-icon ${uploadedFile ? 'file-type-icon' : ''}`} aria-hidden="true">
+                {uploadedFile ? (
                   <>
                     <svg width="36" height="40" viewBox="0 0 36 40" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round"><path d="M8 2h13l9 9v25a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z" /><path d="M21 2v9h9" /></svg>
-                    <span>{selectedFile.name.split('.').pop()?.toUpperCase()}</span>
+                    <span>{uploadedFile.name.split('.').pop()?.toUpperCase()}</span>
                   </>
                 ) : '↑'}
               </span>
               <div className="upload-file-row">
-                <label className="upload-file-label" htmlFor="material-upload"><strong>{selectedFile ? selectedFile.name : 'Arraste seu arquivo aqui'}</strong></label>
-                {selectedFile && <button className="replace-file-button" type="button" disabled={extracting} aria-label="Trocar arquivo" title="Trocar arquivo" onClick={() => fileInputRef.current?.click()}>
+                <label className="upload-file-label" htmlFor="material-upload"><strong>{uploadedFile ? uploadedFile.name : 'Arraste seu arquivo aqui'}</strong></label>
+                {uploadedFile && <button className="replace-file-button" type="button" disabled={extracting} aria-label="Trocar arquivo" title="Trocar arquivo" onClick={() => fileInputRef.current?.click()}>
                   <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 7H4m0 0 4-4M4 7l4 4M4 17h16m0 0-4-4m4 4-4 4" /></svg>
                 </button>}
               </div>
-              {selectedFile ? <span role="status">Arquivo anexado. Pronto para extrair.</span> : <button className="browse-file-button" type="button" onClick={() => fileInputRef.current?.click()}>ou clique aqui para procurar no computador</button>}
+              {uploadedFile ? <span role="status">Arquivo anexado. Pronto para extrair.</span> : <button className="browse-file-button" type="button" onClick={() => fileInputRef.current?.click()}>ou clique aqui para procurar no computador</button>}
               <small>PDF, imagens, DOCX, TXT, CSV, XLS/XLSX ou JSON • até 10 MB</small>
               <input
                 id="material-upload"
@@ -578,6 +657,14 @@ function App() {
                 onChange={(event) => { handleFile(event.target.files?.[0]); event.target.value = '' }}
               />
             </motion.div>
+            <div className={`scan-material${fileSource === 'camera' ? ' has-capture' : ''}`}>
+              {fileSource === 'camera' && <span key={fileSelectionVersion} className="upload-success-fill" aria-hidden="true" />}
+              <div className="scan-icon" aria-hidden="true"><svg width="42" height="40" viewBox="0 0 32 40" preserveAspectRatio="none" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M9 2H5a3 3 0 0 0-3 3v4M23 2h4a3 3 0 0 1 3 3v4M2 31v4a3 3 0 0 0 3 3h4M30 31v4a3 3 0 0 1-3 3h-4" /><path d="M9 8h11l4 4v20H8V9a1 1 0 0 1 1-1Z" /><path d="M20 8v5h4M12 18h8M12 23h8M12 28h5" /></svg><span className="scan-light" /></div>
+              <div><h2>Escaneie uma questão</h2>{fileSource === 'camera' ? <p role="status">Foto capturada. Pronta para extrair.</p> : <p>Fotografe o enunciado e as alternativas com boa iluminação.</p>}</div>
+              <button className="primary-button scan-button" disabled={extracting} onClick={() => setCameraOpen(true)}>{fileSource === 'camera' ? 'Trocar foto' : 'Abrir câmera'}</button>
+              <small>Use a câmera do celular ou a webcam. Capture a foto e clique em Iniciar extração.</small>
+            </div>
+            {cameraOpen && <CameraCapture onCapture={file => handleFile(file, 'camera')} onClose={() => setCameraOpen(false)} />}
             {fileError && <p className="file-error" role="alert">{fileError}</p>}
             {selectedFile && <button className={`primary-button extract-button ${extracting ? 'is-extracting' : ''} ${extractionComplete ? 'is-complete' : ''}`} type="button" onClick={extractQuestions} disabled={extracting || extractionComplete} aria-describedby={extracting ? 'extraction-status' : undefined}>
               {(extracting || extractionComplete) && <span className="extract-button-fill" style={{ width: `${extractionProgress}%` }} aria-hidden="true" />}
@@ -589,7 +676,8 @@ function App() {
             </button>}
             {extracting && <div className="extraction-progress"><span id="extraction-status" role="status">{extractionProgress === 100 ? 'Arquivo processado. Preparando as questões…' : 'Progresso estimado. O OCR pode levar alguns minutos.'}</span><button type="button" className="alternative-add" onClick={() => requestRef.current?.abort()}>Cancelar extração</button></div>}
             {ocrInfo && <p className="review-note">{ocrInfo}</p>}
-            {savedQuestions.length > 0 && (!questions.length || !savedNoticeDismissed) && <div className="saved-lot"><span>{savedQuestions.length} questão(ões) guardada(s) neste navegador.</span><button type="button" className="alternative-add" disabled={extracting} onClick={restoreSaved}>Abrir lote salvo</button></div>}
+            {savedQuestions.length > 0 && !savedNoticeDismissed && <div className="saved-lot" ref={savedNoticeRef}><span>{savedQuestions.length} questão(ões) guardada(s) neste navegador.</span><button type="button" className="alternative-add" disabled={extracting} onClick={restoreSaved}>Abrir lote salvo</button><button type="button" className="alternative-add" onClick={() => setScreen('library')}>Abrir banco de questões</button><button type="button" className="alternative-add" onClick={() => setScreen('history')}>Abrir histórico</button></div>}
+            {saveMessage && <p className="extraction-message extraction-success" role="status">{saveMessage}</p>}
             {extractionMessage && <p className={`extraction-message${extractionComplete ? ' extraction-success' : ''}`}>{extractionMessage}</p>}
 
             {deletedQuestion && (
@@ -630,30 +718,44 @@ function App() {
                         <span className="question-number">{question.number} | Questão</span>
                       </label>
                       {editingQuestions.includes(question.id) ? (
+                        <div className="question-top-actions">
                         <button className="delete-question" type="button" onClick={() => deleteQuestion(question.id)} aria-label={`Excluir questão ${question.number}`}>
                           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6" /></svg>
-                          Excluir questão
                         </button>
+                      <button type="button" className="confirm-question-button" disabled={confirmingQuestions.includes(question.id)} onClick={() => confirmQuestion(question.id)}>
+                        Confirmar
+                        {confirmingQuestions.includes(question.id) && <svg className="confirmation-tick" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>}
+                      </button>
+                        </div>
                       ) : <button
                         className="edit-button question-edit-trigger"
                         type="button"
                         onClick={() => toggleEditing(question.id)}
                         aria-label={`Editar questão ${question.number}`}
+                        title={`Editar questão ${question.number}`}
                       >
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                           <path d="m4 16.5-.8 4.3 4.3-.8L18 9.5 14.5 6 4 16.5ZM16 4.5 17.5 3a1.5 1.5 0 0 1 2.1 0L21 4.4a1.5 1.5 0 0 1 0 2.1L19.5 8 16 4.5Z" />
                         </svg>
-                        Editar
                       </button>}
                       <button
-                        className={`classification-trigger${classificationQuestions.includes(question.id) ? ' is-open' : ''}`}
+                        className={`classification-trigger${question.classificationConfirmed && isClassificationComplete(question.classification) ? ' is-complete' : ''}${classificationQuestions.includes(question.id) ? ' is-open' : ''}`}
                         type="button"
                         aria-expanded={classificationQuestions.includes(question.id)}
                         aria-controls={`classification-${question.id}`}
                         onClick={() => toggleClassification(question.id)}
                       >
+                        {question.classificationConfirmed && isClassificationComplete(question.classification)
+                          ? <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="m8 12 3 3 5-6" /></svg>
+                          : <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 13 13 20a2 2 0 0 1-3 0l-8-8V3h9l9 7a2 2 0 0 1 0 3Z" /><circle cx="7" cy="7" r="1" /></svg>}
                         Classificação
                       </button>
+                      {classificationSaveAttempts.includes(question.id) && selectedQuestions.includes(question.id) && classificationReviewErrors(question).length > 0 && (
+                        <div className="classification-review-warning" role="status">
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7v.1" /></svg>
+                          <span>{classificationReviewErrors(question).join(' ')}</span>
+                        </div>
+                      )}
                     </div>
                     {editingQuestions.includes(question.id) ? (
                       <div className="question-editor">
@@ -763,7 +865,7 @@ function App() {
                                   />
                                 </label>
                                 <button
-                                  className="alternative-add"
+                                  className="alternative-add remove-image-button"
                                   type="button"
                                   onClick={() => removeQuestionImage(question.id, imageIndex)}
                                 >
@@ -788,44 +890,37 @@ function App() {
                         </div>
                       </div>
                     ) : (
-                      <div className="question-preview">
-                        <p className="question-statement">{question.statement}</p>
-                        {getQuestionImages(question).map((image, imageIndex) => (
-                          <img
-                            className="question-image-preview"
-                            key={`${question.id}-image-${imageIndex}`}
-                            src={image}
-                            alt={`Imagem de apoio ${imageIndex + 1} da questão ${question.number}`}
-                          />
-                        ))}
-                        {question.type === 'MULTIPLA ESCOLHA' && question.alternatives.length > 0 && (
-                          <ol className="alternatives" type="A">
-                            {question.alternatives.map((alternative, index) => (
-                              <li key={`${question.id}-${index}`} className={question.answer === index ? 'correct-alternative' : ''}>
-                                <span className="alternative-letter" aria-hidden="true">{String.fromCharCode(65 + index)}</span>
-                                <span className="alternative-text">{alternative}</span>
-                                {question.answer === index && <span className="correct-indicator"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="m8 12 3 3 5-6" /></svg><span className="sr-only">Alternativa correta</span></span>}
-                              </li>
-                            ))}
-                          </ol>
-                        )}
-                      </div>
+                      <QuestionPreview question={question} />
                     )}
                     {classificationQuestions.includes(question.id) && (
-                      <section id={`classification-${question.id}`} className="classification-panel" aria-label={`Classificação da questão ${question.number}`}>
+                      <ClassificationModal id={`classification-${question.id}`} errors={[
+                        ...classificationErrors(question.classification),
+                        ...(Object.values(question.classification).some(value => value.replace(/\s/g, '').length < 2) ? ['Preencha todos os campos com pelo menos 2 caracteres.'] : []),
+                        ...(!['Fácil', 'Média', 'Difícil'].includes(question.classification.difficulty) ? ['Selecione a dificuldade.'] : []),
+                      ]} onConfirm={() => {
+                        if (!isClassificationComplete(question.classification)) return
+                        updateQuestion(question.id, { classificationConfirmed: true })
+                        toggleClassification(question.id)
+                      }} onClose={() => toggleClassification(question.id)} title={`Classificação da questão ${question.number}`}>
                         <p className="classification-note">Sugestões iniciais por regras locais. Confira e edite antes de salvar; BNCC e descritor só são preenchidos quando aparecem explicitamente no material.</p>
                         <div className="classification-grid">
                           {([
-                            ['area', 'Área'],
-                            ['discipline', 'Disciplina'],
-                            ['schoolYear', 'Ano/série'],
-                            ['theme', 'Tema'],
-                            ['bnccSkill', 'BNCC (habilidades)'],
-                            ['descriptor', 'Descritor'],
-                          ] as const).map(([field, label]) => (
+                            ['area', 'Área', 'Digite a área'],
+                            ['discipline', 'Disciplina', 'Digite a disciplina'],
+                            ['schoolYear', 'Ano/série', 'Digite o ano/série'],
+                            ['theme', 'Tema', 'Ex.: Equações'],
+                            ['bnccSkill', 'BNCC (habilidades)', 'Ex.: EF09MA01'],
+                            ['descriptor', 'Descritor', 'Ex.: D12'],
+                          ] as const).map(([field, label, placeholder]) => (
                             <label className="classification-field" key={field}>
                               {label}
                               <input
+                                required
+                                minLength={2}
+                                maxLength={field === 'bnccSkill' ? 10 : undefined}
+                                pattern=".*\S.*\S.*"
+                                title="Preencha pelo menos 2 caracteres, além de espaços."
+                                placeholder={placeholder}
                                 value={question.classification[field]}
                                 onChange={(event) => updateClassification(question.id, field, event.target.value)}
                                 aria-label={`${label} da questão ${question.number}`}
@@ -841,7 +936,6 @@ function App() {
                                 { value: 'Múltipla escolha', label: 'Múltipla escolha' },
                                 { value: 'Discursiva', label: 'Discursiva' },
                                 { value: 'Verdadeiro ou falso', label: 'Verdadeiro ou falso' },
-                                { value: 'Desconhecido', label: 'Desconhecido' },
                               ]}
                               onChange={(value) => updateClassification(question.id, 'questionType', value)}
                             />
@@ -855,36 +949,22 @@ function App() {
                                 { value: 'Fácil', label: 'Fácil' },
                                 { value: 'Média', label: 'Média' },
                                 { value: 'Difícil', label: 'Difícil' },
-                                { value: 'Desconhecida', label: 'Desconhecida' },
                               ]}
                               onChange={(value) => updateClassification(question.id, 'difficulty', value)}
                             />
                           </label>
                         </div>
-                      </section>
+                      </ClassificationModal>
                     )}
                     {editMessages[question.id] && <p className="question-edit-message" role="status"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7v.1" /></svg><span>{editMessages[question.id]}</span></p>}
-                    {editingQuestions.includes(question.id) && <div className="question-confirm-footer">
-                      <button type="button" className="confirm-question-button" disabled={confirmingQuestions.includes(question.id)} onClick={() => confirmQuestion(question.id)}>
-                        Confirmar
-                        {confirmingQuestions.includes(question.id) && <svg className="confirmation-tick" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>}
-                      </button>
-                    </div>}
                     {question.warnings?.filter(() => question.type === 'MULTIPLA ESCOLHA').map((warning, index) => <p className="question-warning" key={index}>{warning}</p>)}
-                    <small className="question-type"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7v.1" /></svg><span>{question.type === 'DISCURSIVA' ? 'DISCURSIVA · Resposta escrita · Gabarito de alternativas não se aplica' : `MULTIPLA ESCOLHA · ${question.answer === null ? 'Gabarito não informado' : 'Gabarito: alternativa ' + String.fromCharCode(65 + question.answer)}`}</span></small>
+                    <QuestionInfo question={question} />
                   </motion.article>
                 ))}
               </section>
             )}
             {savedQuestions.length > 0 && (
               <p className="saved-summary">Último lote salvo: {savedQuestions.length} questão(ões). Exporte um arquivo para guardar fora deste navegador.</p>
-            )}
-            {extractionCompleted && (
-              <div className="new-extraction-action">
-                <button className="primary-button" type="button" onClick={startNewExtraction}>
-                  Enviar novo arquivo
-                </button>
-              </div>
             )}
           </section>
         ) : (

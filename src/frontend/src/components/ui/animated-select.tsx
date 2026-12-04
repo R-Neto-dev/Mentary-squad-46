@@ -43,7 +43,7 @@ export function AnimatedSelect({ id, value, options, disabled, onChange }: Anima
         aria-haspopup="listbox" aria-activedescendant={open ? listId + '-' + active : undefined}
         onClick={() => { setActive(Math.max(0, selected)); setOpen(!open) }}
         onKeyDown={event => {
-          if (event.key === 'Escape') { setOpen(false); return }
+          if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); setOpen(false); return }
           if (event.key === 'Tab') { setOpen(false); return }
           if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
             event.preventDefault()
@@ -68,7 +68,7 @@ export function AnimatedSelect({ id, value, options, disabled, onChange }: Anima
           transition={{ duration: reduceMotion ? 0 : 0.16 }}>
           {options.map((option, index) => <div key={option.value} id={listId + '-' + index}
             className={`select-option${index === active ? ' is-active' : ''}`} role="option" aria-selected={option.value === value}
-            onPointerDown={event => event.preventDefault()} onPointerMove={() => setActive(index)} onClick={() => choose(option.value)}>
+            onPointerDown={event => event.preventDefault()} onPointerMove={() => setActive(index)} onClick={event => { event.preventDefault(); choose(option.value) }}>
             <span>{option.label}</span><span aria-hidden="true">{option.value === value ? '✓' : ''}</span>
           </div>)}
         </motion.div>}
