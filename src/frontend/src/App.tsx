@@ -715,7 +715,11 @@ function App() {
                     <div className="question-toolbar">
                       <label className="question-select">
                         <input type="checkbox" checked={selectedQuestions.includes(question.id)} onChange={() => toggleQuestion(question.id)} />
-                        <span className="question-number">{question.number} | Questão</span>
+                        <span className="question-number">
+                          <span className="question-selection-text" key={String(selectedNumbering.has(question.id))}>
+                            {selectedNumbering.has(question.id) ? `${question.number}° Questão` : 'Não selecionada'}
+                          </span>
+                        </span>
                       </label>
                       {editingQuestions.includes(question.id) ? (
                         <div className="question-top-actions">
