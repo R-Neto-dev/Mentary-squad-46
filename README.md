@@ -45,6 +45,7 @@ Para testar pelo celular na mesma rede ou via ngrok, exponha a porta `5173` (`ng
 O endpoint `POST /extract` recebe um arquivo no campo multipart `file` e devolve
 uma prévia com o texto extraído e as questões separadas. São aceitos PDF,
 imagens (PNG, JPG, WEBP e BMP), DOCX, TXT, CSV, XLSX, XLS e JSON, com limite de 10 MB.
+O endpoint `POST /images` também aceita e salva esses formatos, com o mesmo limite de 10 MB.
 
 Exemplo no PowerShell:
 
@@ -68,6 +69,20 @@ locais. Área, disciplina, tema e dificuldade são inferidos pelo texto; ano/sé
 usa informações explícitas do material. BNCC e descritor ficam como desconhecidos
 se seus códigos não forem identificados, e o professor pode revisar e editar os
 campos antes de salvar ou exportar.
+
+### Banco de questões
+
+Ao clicar em **Salvar selecionadas**, a interface grava a seleção no PostgreSQL
+por `POST /questions`. A tela **Banco de questões** carrega os registros por
+`GET /questions`, preservando classificação e imagens, agrupando por disciplina
+e permitindo buscar e ordenar por data. O **Histórico** continua disponível no
+navegador atual.
+
+Em bancos já existentes, aplique a migration para habilitar questões discursivas:
+
+```bash
+docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /docker-entrypoint-initdb.d/03_question_bank_discursive.sql'
+```
 
 ### Descer os containers
 

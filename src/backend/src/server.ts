@@ -4,6 +4,7 @@ import multer from "multer";
 import swaggerUi from "swagger-ui-express";
 import swaggerJsdoc from "swagger-jsdoc";
 import { pool } from "./db";
+import { questionBankRouter } from "./question-bank";
 import {
   extractFile,
   isUnsupportedFormatError,
@@ -15,6 +16,7 @@ app.use(express.json());
 import { imagesRouter, UPLOADS_DIR } from "./uploads";
 app.use("/uploads", express.static(UPLOADS_DIR)); 
 app.use(imagesRouter);                            
+app.use(questionBankRouter);
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 },

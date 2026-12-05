@@ -1,4 +1,4 @@
-import { QuestionLibrary, readLibrary, type LibraryData } from './components/ui/question-library'
+import { QuestionLibrary, readLibrary, type LibraryBatch, type LibraryData } from './components/ui/question-library'
 import { QuestionPreview, QuestionInfo, getQuestionImages } from './components/ui/question-preview'
 import { ClassificationModal } from './components/ui/classification-modal'
 import { CameraCapture } from './components/ui/camera-capture'
@@ -151,6 +151,10 @@ function App() {
   }, [savedQuestions, savedNoticeVersion])
   const [apiStatus, setApiStatus] = useState<ApiStatus>('checking')
   const [screen, setScreen] = useState<Screen>('extraction')
+  const [databaseLibrary, setDatabaseLibrary] = useState<LibraryData>({ batches: [] })
+  const [databaseLibraryLoaded, setDatabaseLibraryLoaded] = useState(false)
+  const [databaseLibraryError, setDatabaseLibraryError] = useState('')
+  const [databaseLibraryRefresh, setDatabaseLibraryRefresh] = useState(0)
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [fileSource, setFileSource] = useState<'file' | 'camera'>('file')
   const uploadedFile = fileSource === 'file' ? selectedFile : null
@@ -171,6 +175,7 @@ function App() {
 
   const [confirmingQuestions, setConfirmingQuestions] = useState<string[]>([])
   const [saveFeedback, setSaveFeedback] = useState(0)
+  const [isSavingQuestions, setIsSavingQuestions] = useState(false)
   useEffect(() => {
     if (!saveFeedback) return
     const timer = window.setTimeout(() => setSaveFeedback(0), 2500)
@@ -533,26 +538,50 @@ function App() {
   ])
   const questionsWithoutAnswer = selectedForReview.filter(q =>
     q.type === 'MULTIPLA ESCOLHA' && (q.answer === null || !Number.isInteger(q.answer) || q.answer < 0 || q.answer >= q.alternatives.length))
-  const saveSelectedQuestions = () => {
+  const saveSelectedQuestions = async () => {
     setSaveFeedback(0)
     setClassificationSaveAttempts(selectedForReview.map(question => question.id))
     if (!selectedForReview.length) { setFileError('Selecione pelo menos uma questão para salvar.'); return }
     const errors = reviewErrors(selectedForReview)
     if (errors.length) { setFileError(reviewErrors(selectedForReview, false).join(' ')); return }
+    setIsSavingQuestions(true)
     try {
-      const batch = { id: crypto.randomUUID(), savedAt: new Date().toISOString(), source: selectedFile?.name ?? 'Questões revisadas', questions: selectedForReview }
+      const response = await fetch(`${apiUrl}/questions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source: selectedFile?.name ?? 'Questões revisadas', questions: selectedForReview }),
+      })
+      const result = await response.json() as { data?: LibraryBatch; message?: string }
+      if (!response.ok) throw new Error(result.message || 'Não foi possível salvar as questões no banco de dados.')
+      if (!result.data || typeof result.data.id !== 'string' || !Array.isArray(result.data.questions)) {
+        throw new Error('A resposta do banco de dados está em um formato inválido.')
+      }
+      const batch = result.data
       const nextLibrary = { batches: [batch, ...library.batches] }
-      localStorage.setItem('mentary-question-library', JSON.stringify(nextLibrary))
+      setDatabaseLibrary(current => ({
+        batches: [batch, ...current.batches.filter(item => item.id !== batch.id)],
+      }))
       setLibrary(nextLibrary)
-      localStorage.setItem('mentary-extractor-saved', JSON.stringify(selectedForReview))
+      let saveNotice = `${selectedForReview.length} questão(ões) salva(s) no banco de questões.`
+      try {
+        localStorage.setItem('mentary-question-library', JSON.stringify(nextLibrary))
+        localStorage.setItem('mentary-extractor-saved', JSON.stringify(selectedForReview))
+      } catch {
+        saveNotice += ' O histórico local não pôde ser atualizado neste dispositivo.'
+      }
       setSavedQuestions(selectedForReview)
       setSavedNoticeDismissed(false)
       setSavedNoticeVersion(version => version + 1)
       setSaveFeedback(current => current + 1)
       setExtractionMessage('')
       setFileError('')
-      setSaveMessage(`${selectedForReview.length} questão(ões) salva(s) neste navegador. Adicionadas ao banco de questões e ao histórico.`)
-    } catch { setFileError('Não foi possível salvar no navegador. Exporte o JSON para guardar sua revisão.') }
+      setSaveMessage(saveNotice)
+      setScreen('library')
+    } catch (error) {
+      setFileError(error instanceof Error ? error.message : 'Não foi possível salvar as questões no banco de dados.')
+    } finally {
+      setIsSavingQuestions(false)
+    }
   }
   const exportQuestions = (format: 'json' | 'csv') => {
     if (!selectedForReview.length) return
@@ -594,6 +623,30 @@ function App() {
     }
   }, [])
 
+  useEffect(() => {
+    if (screen !== 'library') return
+    const controller = new AbortController()
+    fetch(`${apiUrl}/questions`, { signal: controller.signal })
+      .then(async response => {
+        const result = await response.json() as { data?: LibraryData; message?: string }
+        if (!response.ok) throw new Error(result.message || 'Não foi possível carregar o banco de questões.')
+        if (!result.data || !Array.isArray(result.data.batches)) throw new Error('A resposta do banco de questões está em um formato inválido.')
+        if (!controller.signal.aborted) {
+          setDatabaseLibrary(result.data)
+          setDatabaseLibraryError('')
+        }
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) {
+          setDatabaseLibraryError(error instanceof Error ? error.message : 'Não foi possível carregar o banco de questões.')
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setDatabaseLibraryLoaded(true)
+      })
+    return () => controller.abort()
+  }, [screen, databaseLibraryRefresh])
+
   return (
     <div className={`app-shell${lightTheme ? ' theme-light' : ''}`}>
       <header className="mentary-header">
@@ -609,7 +662,20 @@ function App() {
         <nav className="workspace-nav" aria-label="Navegação principal">
           {([{ id: 'dashboard', label: 'Painel' }, { id: 'extraction', label: 'Extrair questões' }, { id: 'library', label: 'Banco de questões' }, { id: 'history', label: 'Histórico' }] as const).map(item => <button type="button" key={item.id} className={screen === item.id ? 'workspace-tab active' : 'workspace-tab'} aria-current={screen === item.id ? 'page' : undefined} onClick={() => setScreen(item.id)}>{item.label}</button>)}
         </nav>
-        {screen === 'library' || screen === 'history' ? <QuestionLibrary key={screen} data={library} history={screen === 'history'} onExtract={() => setScreen('extraction')} /> : screen === 'extraction' ? (
+        {screen === 'library' || screen === 'history' ? <QuestionLibrary
+          key={screen}
+          data={screen === 'history' ? library : databaseLibrary}
+          history={screen === 'history'}
+          onExtract={() => setScreen('extraction')}
+          loading={screen === 'library' && !databaseLibraryLoaded}
+          error={screen === 'library' ? databaseLibraryError : ''}
+          notice={screen === 'library' ? saveMessage : ''}
+          onRetry={() => {
+            setDatabaseLibraryLoaded(false)
+            setDatabaseLibraryError('')
+            setDatabaseLibraryRefresh(version => version + 1)
+          }}
+        /> : screen === 'extraction' ? (
           <section className="extraction-screen">
             <motion.div {...reveal()} className="extraction-heading">
               <div>
@@ -693,9 +759,9 @@ function App() {
                     <h2>Questões extraídas</h2>
                     <p>Selecione as questões que deseja salvar.</p>
                   </div>
-                  <button className={`primary-button save-button${saveFeedback ? ' save-success' : ''}`} type="button" onClick={saveSelectedQuestions} disabled={!selectedQuestions.length || questionsWithoutAnswer.length > 0} aria-describedby={questionsWithoutAnswer.length ? "answer-required" : undefined}>
+                  <button className={`primary-button save-button${saveFeedback ? ' save-success' : ''}`} type="button" onClick={saveSelectedQuestions} disabled={!selectedQuestions.length || questionsWithoutAnswer.length > 0 || isSavingQuestions} aria-describedby={questionsWithoutAnswer.length ? "answer-required" : undefined}>
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2Z" /><path d="M7 3v6h10V3M7 21v-8h10v8" /></svg>
-                    <span key={saveFeedback} aria-live="polite">{saveFeedback ? '✓ Seleção salva' : `Salvar selecionadas (${selectedQuestions.length})`}</span>
+                    <span key={saveFeedback} aria-live="polite">{isSavingQuestions ? 'Salvando no banco...' : saveFeedback ? '✓ Seleção salva' : `Salvar selecionadas (${selectedQuestions.length})`}</span>
                   </button>
                 </motion.div>
 
