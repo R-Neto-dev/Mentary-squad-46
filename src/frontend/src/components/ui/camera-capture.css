@@ -1,0 +1,25 @@
+.camera-modal { width: min(720px, calc(100% - 32px)); max-height: calc(100dvh - 32px); padding: 24px; border: 1px solid #d4e2ef; border-radius: 24px; color: #173b67; background: #fff; box-shadow: 0 24px 80px #130a4740; overflow-y: auto; animation: camera-reveal 220ms ease both; }
+.camera-modal::backdrop { background: #11152b99; backdrop-filter: blur(6px); }
+.camera-modal header { display: flex; justify-content: space-between; align-items: start; gap: 16px; margin-bottom: 20px; }
+.camera-modal h2 { margin: 0 0 8px; font-size: 22px; }
+.camera-modal header p { margin: 0; color: #60758e; font-size: 14px; line-height: 1.5; }
+.camera-modal .camera-close { flex-shrink: 0; width: 36px; height: 36px; color: #173b67; background: #edf7ff; font-size: 24px; cursor: pointer; }
+.camera-viewfinder { position: relative; display: grid; place-items: center; width: min(100%, calc(55dvh * 4 / 3)); aspect-ratio: 4 / 3; margin: 0 auto; border-radius: 16px; overflow: hidden; background: #10192b; transition: width 220ms ease, aspect-ratio 220ms ease; }
+.camera-viewfinder.is-vertical { width: min(100%, calc(55dvh * 3 / 4)); aspect-ratio: 3 / 4; }
+.camera-viewfinder video { position: absolute; display: block; width: 100%; height: 100%; object-fit: cover; }
+.camera-loading { position: absolute; color: #fff; padding: 16px; text-align: center; }
+.camera-frame { position: absolute; inset: 8%; border: 2px solid #ffffff99; border-radius: 12px; pointer-events: none; overflow: hidden; }
+.camera-scan-line { position: absolute; left: 0; right: 0; height: 2px; background: #fff; box-shadow: 0 0 10px 3px #00aeee, 0 0 24px #00aeee; animation: camera-scan 3s ease-in-out infinite; }
+@keyframes camera-scan { 0%, 10% { top: 0; opacity: 0; } 20% { opacity: 1; } 65% { top: calc(100% - 2px); opacity: 1; } 80%, 100% { top: calc(100% - 2px); opacity: 0; } }
+.camera-error { padding: 12px 16px; border-radius: 12px; color: #b91c1c; background: #fef2f2; font-size: 14px; line-height: 1.5; }
+.camera-modal footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin-top: 20px; }
+.camera-actions, .camera-orientation { display: flex; align-items: center; gap: 8px; }
+.camera-orientation { padding: 4px; background: #edf4fa; border-radius: 12px; }
+.camera-modal .orientation-option { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 38px; padding: 6px 10px; background: transparent; color: #526982; box-shadow: none; font-size: 12px; cursor: pointer; }
+.camera-modal .orientation-option[aria-pressed=true] { color: #0075d6; background: #fff; box-shadow: 0 2px 6px #173b6715; }
+@media (max-width: 560px) { .camera-modal { padding: 18px; } .camera-actions { margin-left: auto; } }
+.camera-modal .camera-shutter:disabled { opacity: .5; cursor: not-allowed; }
+.camera-modal .camera-cancel { background: #dc2626; color: #fff; }
+.camera-modal .camera-cancel:hover { background: #b91c1c; }
+@keyframes camera-reveal { from { opacity: 0; transform: translateY(12px) scale(.98); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .camera-modal, .camera-scan-line { animation: none; } .camera-viewfinder { transition: none; } .camera-scan-line { top: 50%; opacity: .7; } }

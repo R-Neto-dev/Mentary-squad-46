@@ -1,0 +1,68 @@
+TESTES DE VALIDAÇÃO DO EXTRATOR
+
+Objetivo:
+Reduzir a identificação indevida de conteúdos comuns
+como questões, preservando questões educacionais legítimas.
+
+CASO 1 - Currículo profissional
+
+1. Experiência profissional
+Atendimento ao cliente e suporte técnico.
+
+2. Formação acadêmica
+Ensino médio completo.
+
+3. Habilidades
+A) Microsoft Office
+B) Comunicação
+C) Trabalho em equipe
+
+4. Idiomas
+Português fluente.
+Inglês intermediário.
+
+Resultado esperado: 0 questões.
+
+
+CASO 2 - Questões educacionais
+
+1. Qual é a capital do Brasil?
+A) Brasília
+B) Salvador
+C) Recife
+D) Manaus
+
+2. Explique a importância da água.
+
+3. Calcule o resultado de 15 + 25.
+
+4. Escreva um resumo sobre a Revolução Industrial.
+
+5. Em relação ao sistema solar, é correto afirmar que
+A) O Sol é uma estrela.
+B) A Terra é uma estrela.
+C) A Lua possui luz própria.
+D) Marte é um satélite.
+
+Resultado esperado: 5 questões.
+
+
+RESULTADOS DOS TESTES MANUAIS
+
+Currículo TXT: 0 questões.
+Prova de validação TXT: 5 questões.
+Documento misto TXT: 3 questões.
+Currículo PNG com OCR: 0 questões.
+Prova PNG com OCR: 5 questões.
+Prova DOCX: 5 questões.
+Prova avançada TXT: 5 questões.
+
+LIMITAÇÕES
+
+A validação utiliza regras textuais para identificar
+características de questões educacionais.
+
+O filtro reduz falsos positivos, mas não garante
+precisão absoluta em todos os documentos.
+
+A precisão do OCR depende da qualidade da imagem.
