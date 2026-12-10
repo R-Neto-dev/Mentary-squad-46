@@ -4,6 +4,7 @@ import { ClassificationModal } from './components/ui/classification-modal'
 import { ClassificationAutocomplete } from './components/ui/classification-autocomplete'
 import { bnccCodes } from './features/mentary/question-classification/bncc-codes'
 import { CameraCapture } from './components/ui/camera-capture'
+import { NativePhotoReview } from './components/ui/native-photo-review'
 import { useEffect, useRef, useState } from 'react'
 import { animate, motion, useInView, useReducedMotion } from 'motion/react'
 import './App.css'
@@ -28,6 +29,11 @@ const classificationAreas = [
   'Matemática e suas Tecnologias',
   'Ciências da Natureza e suas Tecnologias',
   'Ciências Humanas e Sociais Aplicadas',
+]
+const classificationDisciplines = [
+  'Língua Portuguesa', 'Arte', 'Educação Física', 'Língua Inglesa',
+  'Matemática', 'Ciências', 'Geografia', 'História', 'Ensino Religioso',
+  'Biologia', 'Física', 'Química', 'Filosofia', 'Sociologia',
 ]
 const classificationLimits = {
   area: { label: 'Área', max: 50 },
@@ -76,15 +82,26 @@ export type ExtractedQuestion = {
   images?: string[]
   page?: number
   warnings?: string[]
-  type: 'MULTIPLA ESCOLHA' | 'DISCURSIVA'
+  type: 'MULTIPLA ESCOLHA' | 'DISCURSIVA' | 'VERDADEIRO OU FALSO'
   classification: QuestionClassification
   classificationConfirmed?: boolean
+}
+
+function normalizeLibraryBatch(batch: LibraryBatch): LibraryBatch {
+  return {
+    ...batch,
+    questions: batch.questions.map(question => ({
+      ...question,
+      type: question.type !== 'DISCURSIVA' && question.classification.questionType === 'Verdadeiro ou falso'
+        ? 'VERDADEIRO OU FALSO' : question.type,
+    })),
+  }
 }
 
 const apiUrl = import.meta.env['VITE_API_URL'] ?? '/api'
 
 function validAlternatives(question: ExtractedQuestion): ExtractedQuestion {
-  if (question.type !== 'MULTIPLA ESCOLHA') return question
+  if (question.type === 'DISCURSIVA') return question
   const kept = question.alternatives.map((text, index) => ({ text: text.trim(), index })).filter(item => item.text.length >= 2)
   const answer = kept.findIndex(item => item.index === question.answer)
   return { ...question, alternatives: kept.map(item => item.text), answer: answer < 0 ? null : answer }
@@ -124,6 +141,17 @@ function App() {
   }, [lightTheme])
   const requestRef = useRef<AbortController | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const nativeCameraInput = useRef<HTMLInputElement>(null)
+  const [nativePhoto, setNativePhoto] = useState<File | null>(null)
+  const openCamera = () => {
+    const handheld = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+      || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+    if (handheld && nativeCameraInput.current && 'capture' in nativeCameraInput.current) {
+      nativeCameraInput.current.click()
+    } else {
+      setCameraOpen(true)
+    }
+  }
   const [fileSelectionVersion, setFileSelectionVersion] = useState(0)
   const [ocrInfo, setOcrInfo] = useState('')
   const [savedQuestions, setSavedQuestions] = useState<ExtractedQuestion[]>(() => {
@@ -318,7 +346,7 @@ function App() {
         ...(question.images?.length ? { images: question.images } : {}),
         ...(typeof question.source?.page === 'number' ? { page: question.source.page } : {}),
         ...(question.warnings ? { warnings: question.warnings } : {}),
-        type: question.options.length ? 'MULTIPLA ESCOLHA' : 'DISCURSIVA',
+        type: question.questionType === 'VERDADEIRO OU FALSO' ? 'VERDADEIRO OU FALSO' : question.options.length ? 'MULTIPLA ESCOLHA' : 'DISCURSIVA',
         classification: normalizeClassification(question.classification, question.options.length ? 'Múltipla escolha' : 'Discursiva'),
       }))
       clearInterval(progressTimer)
@@ -355,6 +383,20 @@ function App() {
     setQuestions((current) => current.map((question) => (
       question.id === id ? { ...question, ...changes } : question
     )))
+  }
+
+  const changeQuestionType = (id: string, type: ExtractedQuestion['type']) => {
+    const question = questions.find(item => item.id === id)
+    if (!question || question.type === type) return
+    const questionType = type === 'DISCURSIVA' ? 'Discursiva' : type === 'VERDADEIRO OU FALSO' ? 'Verdadeiro ou falso' : 'Múltipla escolha'
+    updateQuestion(id, {
+      type,
+      alternatives: type === 'VERDADEIRO OU FALSO' ? ['Verdadeiro', 'Falso'] : question.alternatives,
+      answer: null,
+      warnings: [],
+      classification: { ...question.classification, questionType },
+      classificationConfirmed: false,
+    })
   }
 
   const updateClassification = (
@@ -502,11 +544,11 @@ function App() {
     if (!question) return
     const cleaned = validAlternatives(question)
     updateQuestion(id, cleaned)
-    if (!cleaned.statement.trim() || (cleaned.type === 'MULTIPLA ESCOLHA' && cleaned.alternatives.length < 2)) {
+    if (!cleaned.statement.trim() || (cleaned.type !== 'DISCURSIVA' && cleaned.alternatives.length < 2)) {
       setEditMessages(current => ({ ...current, [id]: !cleaned.statement.trim() ? 'Preencha o enunciado antes de confirmar.' : 'Adicione pelo menos duas alternativas com 2 ou mais caracteres. Campos vazios ou curtos foram removidos.' }))
       return
     }
-    if (cleaned.type === 'MULTIPLA ESCOLHA' && (cleaned.answer === null || !Number.isInteger(cleaned.answer) || cleaned.answer < 0 || cleaned.answer >= cleaned.alternatives.length)) {
+    if (cleaned.type !== 'DISCURSIVA' && (cleaned.answer === null || !Number.isInteger(cleaned.answer) || cleaned.answer < 0 || cleaned.answer >= cleaned.alternatives.length)) {
       setEditMessages(current => ({ ...current, [id]: 'Selecione o gabarito antes de confirmar a questão.' }))
       return
     }
@@ -542,11 +584,11 @@ function App() {
   const reviewErrors = (items: ExtractedQuestion[], includeClassification = true) => items.flatMap(q => [
     ...(includeClassification ? classificationReviewErrors(q).map(message => `Questão ${q.number}: ${message}`) : []),
     ...(!q.statement.trim() ? [`Questão ${q.number}: enunciado vazio.`] : []),
-    ...(q.type === 'MULTIPLA ESCOLHA' && (q.alternatives.length < 2 || q.alternatives.some(a => !a.trim())) ? [`Questão ${q.number}: preencha pelo menos duas alternativas.`] : []),
-    ...(q.type === 'MULTIPLA ESCOLHA' && (q.answer === null || !Number.isInteger(q.answer) || q.answer < 0 || q.answer >= q.alternatives.length) ? [`Questão ${q.number}: informe um gabarito válido antes de salvar ou exportar.`] : []),
+    ...(q.type !== 'DISCURSIVA' && (q.alternatives.length < 2 || q.alternatives.some(a => !a.trim())) ? [`Questão ${q.number}: preencha pelo menos duas alternativas.`] : []),
+    ...(q.type !== 'DISCURSIVA' && (q.answer === null || !Number.isInteger(q.answer) || q.answer < 0 || q.answer >= q.alternatives.length) ? [`Questão ${q.number}: informe um gabarito válido antes de salvar ou exportar.`] : []),
   ])
   const questionsWithoutAnswer = selectedForReview.filter(q =>
-    q.type === 'MULTIPLA ESCOLHA' && (q.answer === null || !Number.isInteger(q.answer) || q.answer < 0 || q.answer >= q.alternatives.length))
+    q.type !== 'DISCURSIVA' && (q.answer === null || !Number.isInteger(q.answer) || q.answer < 0 || q.answer >= q.alternatives.length))
   const saveSelectedQuestions = async () => {
     setSaveFeedback(0)
     setClassificationSaveAttempts(selectedForReview.map(question => question.id))
@@ -558,14 +600,14 @@ function App() {
       const response = await fetch(`${apiUrl}/questions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ source: selectedFile?.name ?? 'Questões revisadas', questions: selectedForReview }),
+        body: JSON.stringify({ source: selectedFile?.name ?? 'Questões revisadas', questions: selectedForReview.map(question => ({ ...question, type: question.type === 'VERDADEIRO OU FALSO' ? 'MULTIPLA ESCOLHA' : question.type })) }),
       })
       const result = await response.json() as { data?: LibraryBatch; message?: string }
       if (!response.ok) throw new Error(result.message || 'Não foi possível salvar as questões no banco de dados.')
       if (!result.data || typeof result.data.id !== 'string' || !Array.isArray(result.data.questions)) {
         throw new Error('A resposta do banco de dados está em um formato inválido.')
       }
-      const batch = result.data
+      const batch = normalizeLibraryBatch(result.data)
       const nextLibrary = { batches: [batch, ...library.batches] }
       setDatabaseLibrary(current => ({
         batches: [batch, ...current.batches.filter(item => item.id !== batch.id)],
@@ -641,7 +683,7 @@ function App() {
         if (!response.ok) throw new Error(result.message || 'Não foi possível carregar o banco de questões.')
         if (!result.data || !Array.isArray(result.data.batches)) throw new Error('A resposta do banco de questões está em um formato inválido.')
         if (!controller.signal.aborted) {
-          setDatabaseLibrary(result.data)
+          setDatabaseLibrary({ batches: result.data.batches.map(normalizeLibraryBatch) })
           setDatabaseLibraryError('')
         }
       })
@@ -743,12 +785,28 @@ function App() {
             </motion.div>
             <div className={`scan-material${fileSource === 'camera' ? ' has-capture' : ''}`}>
               {fileSource === 'camera' && <span key={fileSelectionVersion} className="upload-success-fill" aria-hidden="true" />}
-              <div className="scan-icon" aria-hidden="true"><svg width="42" height="40" viewBox="0 0 32 40" preserveAspectRatio="none" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M9 2H5a3 3 0 0 0-3 3v4M23 2h4a3 3 0 0 1 3 3v4M2 31v4a3 3 0 0 0 3 3h4M30 31v4a3 3 0 0 1-3 3h-4" /><path d="M9 8h11l4 4v20H8V9a1 1 0 0 1 1-1Z" /><path d="M20 8v5h4M12 18h8M12 23h8M12 28h5" /></svg><span className="scan-light" /></div>
+              <div className="scan-icon" aria-hidden="true">
+                {fileSource === 'camera' ? (
+                  <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="m8 12 3 3 5-6" /></svg>
+                ) : (
+                  <><svg width="42" height="40" viewBox="0 0 32 40" preserveAspectRatio="none" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M9 2H5a3 3 0 0 0-3 3v4M23 2h4a3 3 0 0 1 3 3v4M2 31v4a3 3 0 0 0 3 3h4M30 31v4a3 3 0 0 1-3 3h-4" /><path d="M9 8h11l4 4v20H8V9a1 1 0 0 1 1-1Z" /><path d="M20 8v5h4M12 18h8M12 23h8M12 28h5" /></svg><span className="scan-light" /></>
+                )}
+              </div>
               <div><h2>Escaneie uma questão</h2>{fileSource === 'camera' ? <p role="status">Foto capturada. Pronta para extrair.</p> : <p>Fotografe o enunciado e as alternativas com boa iluminação.</p>}</div>
-              <button className="primary-button scan-button" disabled={extracting} onClick={() => setCameraOpen(true)}>{fileSource === 'camera' ? 'Trocar foto' : 'Abrir câmera'}</button>
+              <input hidden type="file" accept="image/*" capture="environment" ref={nativeCameraInput}
+                onChange={event => {
+                  const photo = event.currentTarget.files?.[0]
+                  if (photo) setNativePhoto(photo)
+                  event.currentTarget.value = ''
+                }} />
+              <button className="primary-button scan-button" disabled={extracting} onClick={openCamera}>{fileSource === 'camera' ? 'Trocar foto' : 'Abrir câmera'}</button>
               <small>Use a câmera do celular ou a webcam. Capture a foto e clique em Iniciar extração.</small>
             </div>
             {cameraOpen && <CameraCapture onCapture={file => handleFile(file, 'camera')} onClose={() => setCameraOpen(false)} />}
+            {nativePhoto && <NativePhotoReview photo={nativePhoto} onRetake={openCamera} onClose={() => setNativePhoto(null)} onAccept={photo => {
+              handleFile(photo, 'camera')
+              setNativePhoto(null)
+            }} />}
             {fileError && <p className="file-error" role="alert">{fileError}</p>}
             {selectedFile && <button className={`primary-button extract-button ${extracting ? 'is-extracting' : ''} ${extractionComplete ? 'is-complete' : ''}`} type="button" onClick={extractQuestions} disabled={extracting || extractionComplete} aria-describedby={extracting ? 'extraction-status' : undefined}>
               {(extracting || extractionComplete) && <span className="extract-button-fill" style={{ width: `${extractionProgress}%` }} aria-hidden="true" />}
@@ -791,7 +849,7 @@ function App() {
                   <button type="button" className="alternative-add deselect-all-button" onClick={() => setSelectedQuestions([])}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 5h18M3 10h10M3 15h10M3 20h18m-5-9 5 5m0-5-5 5" /></svg>Desmarcar todas</button>
                   <button type="button" className="alternative-add" disabled={!selectedQuestions.length} onClick={() => exportQuestions('json')}>Exportar JSON</button>
                   <button type="button" className="alternative-add" disabled={!selectedQuestions.length} onClick={() => exportQuestions('csv')}>Exportar CSV</button>
-                  <span>{selectedForReview.filter(q => q.type === 'MULTIPLA ESCOLHA' && q.answer === null).length} objetiva(s) selecionada(s) sem gabarito</span>
+                  <span>{selectedForReview.filter(q => q.type !== 'DISCURSIVA' && q.answer === null).length} objetiva(s) selecionada(s) sem gabarito</span>
                 </div>
                 <p className="review-note">O salvamento guarda apenas o lote selecionado neste navegador. Gabaritos extraídos precisam de conferência humana.</p>
                 {displayQuestions.map((question) => (
@@ -867,10 +925,10 @@ function App() {
                           <div className="answer-field">
                             <label className="field-label" htmlFor={`type-${question.id}`}>Tipo de questão</label>
                             <AnimatedSelect id={`type-${question.id}`} value={question.type}
-                              options={[{ value: 'MULTIPLA ESCOLHA', label: 'Múltipla escolha' }, { value: 'DISCURSIVA', label: 'Discursiva (resposta escrita)' }]}
-                              onChange={value => updateQuestion(question.id, { type: value as ExtractedQuestion['type'], answer: null, warnings: [] })} />
+                              options={[{ value: 'MULTIPLA ESCOLHA', label: 'Múltipla escolha' }, { value: 'DISCURSIVA', label: 'Discursiva (resposta escrita)' }, { value: 'VERDADEIRO OU FALSO', label: 'Verdadeiro ou falso' }]}
+                              onChange={value => changeQuestionType(question.id, value as ExtractedQuestion['type'])} />
                           </div>
-                          {question.type === 'MULTIPLA ESCOLHA' && (
+                          {question.type !== 'DISCURSIVA' && (
                             <div className="answer-field">
                               <label className="field-label" htmlFor={`answer-${question.id}`}>Gabarito</label>
                               <AnimatedSelect id={`answer-${question.id}`} value={question.answer === null ? '' : String(question.answer)}
@@ -882,7 +940,7 @@ function App() {
                           )}
                         </div>
                         {question.type === 'DISCURSIVA' && <p className="review-note">Resposta escrita. Não exige alternativas nem gabarito de múltipla escolha. Se as alternativas não foram reconhecidas, altere o tipo e adicione-as manualmente.</p>}
-                        {question.type === 'MULTIPLA ESCOLHA' && <>
+                        {question.type !== 'DISCURSIVA' && <>
                           {question.alternatives.length > 0 && (
                             <fieldset className="alternatives-edit">
                               <legend>Alternativas</legend>
@@ -895,10 +953,12 @@ function App() {
                                     aria-label={`Alternativa ${String.fromCharCode(65 + alternativeIndex)}`}
                                     placeholder="Digite a alternativa (mín. 2 caracteres)"
                                     minLength={2}
+                                    readOnly={question.type === 'VERDADEIRO OU FALSO'}
                                     onChange={(event) => updateAlternative(question.id, alternativeIndex, event.target.value)}
                                   />
                                   <button
                                     className="alternative-remove"
+                                    disabled={question.type === 'VERDADEIRO OU FALSO'}
                                     type="button"
                                     onClick={() => removeAlternative(question.id, alternativeIndex)}
                                     aria-label={`Excluir alternativa ${String.fromCharCode(65 + alternativeIndex)}`}
@@ -910,7 +970,7 @@ function App() {
                               ))}
                             </fieldset>
                           )}
-                          <div className="alternative-add-row">
+                          {question.type !== 'VERDADEIRO OU FALSO' && <div className="alternative-add-row">
                             <input
                               value={alternativeDrafts[question.id] ?? ''}
                               aria-label={`Nova alternativa da questão ${question.number}`}
@@ -928,7 +988,7 @@ function App() {
                             >
                               + Adicionar alternativa
                             </button>
-                          </div>
+                          </div>}
                         </>}
                         <div className="question-image-editor">
                           <span className="field-label">Imagem(ns) de apoio</span>
@@ -999,14 +1059,14 @@ function App() {
                             ['theme', 'Tema', 'Ex.: Equações'],
                             ['bnccSkill', 'BNCC (habilidades)', 'Ex.: EF09MA01'],
                             ['descriptor', 'Descritor', 'Ex.: D12'],
-                          ] as const).map(([field, label, placeholder]) => field === 'area' || field === 'bnccSkill' ? (
+                          ] as const).map(([field, label, placeholder]) => field === 'area' || field === 'discipline' || field === 'bnccSkill' ? (
                             <ClassificationAutocomplete
                               key={field}
                               label={label}
                               accessibleLabel={`${label} da questão ${question.number}`}
                               placeholder={placeholder}
                               value={question.classification[field]}
-                              options={field === 'area' ? classificationAreas : bnccCodes}
+                              options={field === 'area' ? classificationAreas : field === 'discipline' ? classificationDisciplines : bnccCodes}
                               isCode={field === 'bnccSkill'}
                               onChange={(value) => updateClassification(question.id, field, value)}
                             />
@@ -1035,7 +1095,7 @@ function App() {
                                 { value: 'Discursiva', label: 'Discursiva' },
                                 { value: 'Verdadeiro ou falso', label: 'Verdadeiro ou falso' },
                               ]}
-                              onChange={(value) => updateClassification(question.id, 'questionType', value)}
+                              onChange={value => changeQuestionType(question.id, value === 'Discursiva' ? 'DISCURSIVA' : value === 'Verdadeiro ou falso' ? 'VERDADEIRO OU FALSO' : 'MULTIPLA ESCOLHA')}
                             />
                           </label>
                           <label className="classification-field">

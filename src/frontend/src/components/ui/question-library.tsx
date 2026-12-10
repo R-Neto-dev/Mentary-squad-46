@@ -164,6 +164,7 @@ export function QuestionLibrary({
                 { value: 'all', label: 'Todos os tipos' },
                 { value: 'MULTIPLA ESCOLHA', label: 'Múltipla escolha' },
                 { value: 'DISCURSIVA', label: 'Discursiva' },
+                { value: 'VERDADEIRO OU FALSO', label: 'Verdadeiro ou falso' },
               ]} />
             </div>
             <div className="library-filter-field">

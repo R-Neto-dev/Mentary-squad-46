@@ -19,6 +19,13 @@ export function AnimatedSelect({ id, value, options, disabled, onChange }: Anima
   const reduceMotion = useReducedMotion()
   const selected = options.findIndex(option => option.value === value)
   useEffect(() => {
+    if (!open || !root.current?.closest('dialog')) return
+    const frame = requestAnimationFrame(() => {
+      document.getElementById(listId)?.scrollIntoView({ block: 'nearest' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [open, listId])
+  useEffect(() => {
     if (!open) return
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false)

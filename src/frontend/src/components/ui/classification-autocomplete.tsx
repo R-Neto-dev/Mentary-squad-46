@@ -21,7 +21,7 @@ export function ClassificationAutocomplete({ label, accessibleLabel, placeholder
   const [activeIndex, setActiveIndex] = useState(-1)
   const query = normalize(value)
   const matches = open && (!isCode || query)
-    ? options.filter(option => isCode ? option.toLowerCase().startsWith(query) : normalize(option).includes(query)).slice(0, 12)
+    ? options.filter(option => isCode ? option.toLowerCase().startsWith(query) : normalize(option).includes(query)).slice(0, isCode ? 12 : 50)
     : []
   const expanded = matches.length > 0
 

@@ -21,7 +21,7 @@ export function QuestionPreview({ question }: Props) {
           alt={`Imagem de apoio ${imageIndex + 1} da questão ${question.number}`}
         />
       ))}
-      {question.type === 'MULTIPLA ESCOLHA' && question.alternatives.length > 0 && (
+      {question.type !== 'DISCURSIVA' && question.alternatives.length > 0 && (
         <ol className="alternatives" type="A">
           {question.alternatives.map((alternative, index) => (
             <li key={`${question.id}-${index}`} className={question.answer === index ? 'correct-alternative' : ''}>
@@ -37,5 +37,5 @@ export function QuestionPreview({ question }: Props) {
 }
 
 export function QuestionInfo({ question }: Props) {
-  return <small className="question-type"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7v.1" /></svg><span>{question.type === 'DISCURSIVA' ? 'DISCURSIVA · Resposta escrita · Gabarito de alternativas não se aplica' : `MULTIPLA ESCOLHA · ${question.answer === null ? 'Gabarito não informado' : 'Gabarito: alternativa ' + String.fromCharCode(65 + question.answer)}`}</span></small>
+  return <small className="question-type"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7v.1" /></svg><span>{question.type === 'DISCURSIVA' ? 'DISCURSIVA · Resposta escrita · Gabarito de alternativas não se aplica' : `${question.type} · ${question.answer === null ? 'Gabarito não informado' : 'Gabarito: alternativa ' + String.fromCharCode(65 + question.answer)}`}</span></small>
 }

@@ -26,3 +26,5 @@
 .select-option[aria-selected="true"] { background: #e8f4ff; color: #0068ba; font-weight: 600; }
 .select-option.is-active { background: #dceeff; color: #005da6; }
 .question-card:has(.select-trigger[aria-expanded="true"]) { position: relative; z-index: 2; }
+.classification-modal .select-options { position: relative; top: auto; margin-top: 8px; }
+.classification-modal .classification-grid { align-items: start; }
