@@ -4,7 +4,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY package*.json ./
-RUN npm install
+RUN SCARF_ANALYTICS=false npm ci --no-audit --no-fund --foreground-scripts
 COPY . .
 EXPOSE 3000
 CMD ["npm", "run", "dev"]

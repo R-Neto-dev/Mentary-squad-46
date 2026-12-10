@@ -306,6 +306,32 @@ button:focus-visible, a:focus-visible { outline: 3px solid #d026ec; outline-offs
   outline: 2px solid #b0d8ff;
   border-color: #008cff;
 }
+.classification-autocomplete { position: relative; }
+.classification-suggestions {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 4px);
+  inset-inline: 0;
+  max-height: 168px;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid #cbd9e6;
+  border-radius: 8px;
+  background: #fff;
+  color: #26364b;
+  box-shadow: 0 8px 20px #26364b24;
+}
+.classification-suggestions li {
+  padding: 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.classification-suggestions li:hover,
+.classification-suggestions li[aria-selected="true"] {
+  background: #e8f4ff;
+}
 .classification-field .animated-select { width: 100%; }
 .question-number {
   background: #008cff;
@@ -501,6 +527,31 @@ html[data-theme=light] { background: #fff; color-scheme: light; }
 .upload-file-row { display: flex; align-items: center; justify-content: center; gap: 12px; max-width: 100%; min-width: 0; }
 .upload-file-label { min-width: 0; cursor: pointer; }
 .upload-file-label strong { display: block; max-width: 100%; }
+.pdf-attachment-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border: 1px solid #baf5d44d;
+  border-radius: 999px;
+  color: #effff6;
+  background: #103d2b80;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.pdf-attachment-check {
+  width: 5px;
+  height: 9px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.theme-light .pdf-attachment-status {
+  border-color: #a0d6b6;
+  color: #18613f;
+  background: #eefaf3;
+}
 .replace-file-button { display: grid; place-items: center; flex-shrink: 0; width: 34px; height: 34px; padding: 0; border: 1px solid #ffffff40; border-radius: 10px; background: #ffffff12; color: #e0ffed; cursor: pointer; transition: background 180ms ease; }
 .replace-file-button:hover { background: #ffffff26; }
 .replace-file-button:disabled { opacity: .5; cursor: wait; }

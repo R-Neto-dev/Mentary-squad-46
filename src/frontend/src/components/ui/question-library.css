@@ -7,11 +7,33 @@
 .library-heading .primary-button { flex-shrink: 0; }
 .library-storage-note { font-size: 12px; color: #b6d8f5; margin: 20px 0; }
 .library-example-note { padding: 12px 16px; color: #173b67; background: #e8f4ff; border-radius: 10px; font-size: 13px; }
-.library-filters { display: flex; flex-wrap: wrap; gap: 16px; padding: 20px; border-radius: 16px; background: #ffffff12; border: 1px solid #ffffff30; }
-.library-filters label { display: grid; gap: 7px; min-width: 0; flex: 1 1 180px; color: #fff; font-size: 12px; }
-.library-filters label:first-child { flex: 2 1 240px; }
-.library-filters input, .library-filters select { width: 100%; min-width: 0; padding: 12px; border: 1px solid #d3e1ed; border-radius: 9px; color: #173b67; background: #fff; font: inherit; font-size: 13px; }
-.library-count { color: #d4e9ff; font-size: 13px; }
+.library-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 18px;
+  padding: 16px;
+  border: 1px solid #dce8f2;
+  border-radius: 12px;
+  background: #fff;
+}
+.library-filter-field { display: grid; align-content: start; gap: 6px; min-width: 0; flex: 1 1 155px; }
+.library-filter-field label { color: #53647b; font-size: 12px; font-weight: 700; }
+.library-search { flex-basis: 210px; }
+.library-search input {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid #b0d8ff;
+  border-radius: 10px;
+  background: #f8fbff;
+  color: #173b67;
+  font: inherit;
+  font-size: 14px;
+}
+.library-search input:focus-visible { outline: 2px solid #008cff; outline-offset: 2px; }
+.library-feedback { margin: 0; color: #52677f; font-size: 14px; line-height: 1.5; }
+.library-no-questions { margin-top: 18px; }
 .library-question, .library-batch, .library-empty { background: #fff; color: #173b67; border: 1px solid #d4e2ef; border-radius: 16px; padding: 24px; margin: 16px 0; animation: question-reveal 240ms ease both; }
 .library-question-meta { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: #60758e; }
 .library-question-meta > span { padding: 5px 10px; border-radius: 7px; background: #edf7ff; color: #0073c9; }
@@ -33,8 +55,8 @@
 .scan-material p { font-size: 13px; margin: 0; color: #dedbfa; }
 .scan-material .scan-button { margin-left: auto; }
 .scan-material small { width: 100%; font-size: 11px; color: #d7d1ef; line-height: 1.5; }
-.theme-light .scan-material, .theme-light .library-filters { background: #f7fbff; color: #173b67; border-color: #d4e2ef; }
-.theme-light .scan-material p, .theme-light .scan-material small, .theme-light .library-storage-note, .theme-light .library-count, .theme-light .library-filters label { color: #60758e; }
+.theme-light .scan-material { background: #f7fbff; color: #173b67; border-color: #d4e2ef; }
+.theme-light .scan-material p, .theme-light .scan-material small, .theme-light .library-storage-note { color: #60758e; }
 @media(max-width: 600px) {
  .library-heading { align-items: start; flex-direction: column; }
  .workspace-nav { gap: 6px; }
@@ -48,14 +70,12 @@
 .saved-question-list { flex: 1 0 100%; min-width: 0; }
 .saved-question-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .saved-question-heading small { color: #60758e; }
-.library-entry { margin: 16px 0; }
 .library-subject-group { margin-top: 28px; }
-.library-subject-group > h2 { margin: 0 0 12px; color: #fff; font-size: 19px; }
-.library-subject-group .library-entry > small { display: block; margin: 0 0 8px; color: #d4e9ff; font-size: 12px; }
-.theme-light .library-subject-group > h2 { color: #173b67; }
-.theme-light .library-subject-group .library-entry > small { color: #60758e; }
-.library-entry > small { display: block; color: #d4e9ff; }
-.theme-light .library-entry > small { color: #60758e; }
+.library-subject-group > h3 { margin: 0; color: #173b67; font-size: 17px; }
+.library-subject-group > .question-card:first-of-type { margin-top: 10px; }
+.library-card-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.library-card-header .library-question-toolbar { width: min(100%, 240px); grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.library-question-source { min-width: 0; color: #60758e; font-size: 12px; overflow-wrap: anywhere; }
 .saved-question-heading .question-number { width: 118px; flex-shrink: 0; }
 .scan-material .scan-button { position: relative; top: 10px; }
 .scan-material .scan-icon { position: relative; flex-shrink: 0; width: 48px; height: 48px; border-radius: 0; background: transparent; color: #a9ecff; overflow: hidden; }
@@ -78,6 +98,7 @@
   border-top: 1px solid #e2e8f0;
 }
 .saved-classification > div { min-width: 0; }
+.saved-classification[hidden] { display: none; }
 .saved-classification dt {
   margin-bottom: 5px;
   color: #66758a;

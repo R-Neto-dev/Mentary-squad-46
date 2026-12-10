@@ -1,6 +1,8 @@
 import { QuestionLibrary, readLibrary, type LibraryBatch, type LibraryData } from './components/ui/question-library'
 import { QuestionPreview, QuestionInfo, getQuestionImages } from './components/ui/question-preview'
 import { ClassificationModal } from './components/ui/classification-modal'
+import { ClassificationAutocomplete } from './components/ui/classification-autocomplete'
+import { bnccCodes } from './features/mentary/question-classification/bncc-codes'
 import { CameraCapture } from './components/ui/camera-capture'
 import { useEffect, useRef, useState } from 'react'
 import { animate, motion, useInView, useReducedMotion } from 'motion/react'
@@ -21,6 +23,12 @@ type QuestionClassification = {
   descriptor: string
   difficulty: string
 }
+const classificationAreas = [
+  'Linguagens e suas Tecnologias',
+  'Matemática e suas Tecnologias',
+  'Ciências da Natureza e suas Tecnologias',
+  'Ciências Humanas e Sociais Aplicadas',
+]
 const classificationLimits = {
   area: { label: 'Área', max: 50 },
   discipline: { label: 'Disciplina', max: 50 },
@@ -158,6 +166,7 @@ function App() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [fileSource, setFileSource] = useState<'file' | 'camera'>('file')
   const uploadedFile = fileSource === 'file' ? selectedFile : null
+  const hasUploadedPdf = uploadedFile !== null && /\.pdf$/i.test(uploadedFile.name)
   const [fileError, setFileError] = useState('')
   const [extracting, setExtracting] = useState(false)
   const [extractionProgress, setExtractionProgress] = useState(0)
@@ -712,7 +721,16 @@ function App() {
                   <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 7H4m0 0 4-4M4 7l4 4M4 17h16m0 0-4-4m4 4-4 4" /></svg>
                 </button>}
               </div>
-              {uploadedFile ? <span role="status">Arquivo anexado. Pronto para extrair.</span> : <button className="browse-file-button" type="button" onClick={() => fileInputRef.current?.click()}>ou clique aqui para procurar no computador</button>}
+              {hasUploadedPdf ? (
+                <div className="pdf-attachment-status" role="status">
+                  <span className="pdf-attachment-check" aria-hidden="true" />
+                  PDF anexado
+                </div>
+              ) : uploadedFile ? (
+                <span role="status">Arquivo anexado. Pronto para extrair.</span>
+              ) : (
+                <button className="browse-file-button" type="button" onClick={() => fileInputRef.current?.click()}>ou clique aqui para procurar no computador</button>
+              )}
               <small>PDF, imagens, DOCX, TXT, CSV, XLS/XLSX ou JSON • até 10 MB</small>
               <input
                 id="material-upload"
@@ -981,13 +999,23 @@ function App() {
                             ['theme', 'Tema', 'Ex.: Equações'],
                             ['bnccSkill', 'BNCC (habilidades)', 'Ex.: EF09MA01'],
                             ['descriptor', 'Descritor', 'Ex.: D12'],
-                          ] as const).map(([field, label, placeholder]) => (
+                          ] as const).map(([field, label, placeholder]) => field === 'area' || field === 'bnccSkill' ? (
+                            <ClassificationAutocomplete
+                              key={field}
+                              label={label}
+                              accessibleLabel={`${label} da questão ${question.number}`}
+                              placeholder={placeholder}
+                              value={question.classification[field]}
+                              options={field === 'area' ? classificationAreas : bnccCodes}
+                              isCode={field === 'bnccSkill'}
+                              onChange={(value) => updateClassification(question.id, field, value)}
+                            />
+                          ) : (
                             <label className="classification-field" key={field}>
                               {label}
                               <input
                                 required
                                 minLength={2}
-                                maxLength={field === 'bnccSkill' ? 10 : undefined}
                                 pattern=".*\S.*\S.*"
                                 title="Preencha pelo menos 2 caracteres, além de espaços."
                                 placeholder={placeholder}
